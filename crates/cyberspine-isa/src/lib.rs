@@ -95,10 +95,10 @@ impl Insn {
             .ok_or(DecodeError::InvalidOpCode((word >> 56) as u8))?;
         let mut insn = Insn {
             op,
-            rd: RegId::from_6bit(((word >> 50) & RegId::FIELD_MASK) as u8),
-            ra: RegId::from_6bit(((word >> 44) & RegId::FIELD_MASK) as u8),
-            rb: RegId::from_6bit(((word >> 38) & RegId::FIELD_MASK) as u8),
-            rc: RegId::from_6bit(((word >> 32) & RegId::FIELD_MASK) as u8),
+            rd: RegId::new(((word >> 50) & RegId::FIELD_MASK) as u8).unwrap_or(RegId::ZERO),
+            ra: RegId::new(((word >> 44) & RegId::FIELD_MASK) as u8).unwrap_or(RegId::ZERO),
+            rb: RegId::new(((word >> 38) & RegId::FIELD_MASK) as u8).unwrap_or(RegId::ZERO),
+            rc: RegId::new(((word >> 32) & RegId::FIELD_MASK) as u8).unwrap_or(RegId::ZERO),
             imm: word as u32,
         };
 

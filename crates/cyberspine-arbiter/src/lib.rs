@@ -25,7 +25,7 @@ use core::fmt;
 
 use cyberspine_diag::{Cause, Code};
 
-pub use cyberspine_id::InstanceId;
+pub use cyberspine_id::{InstanceId, TicketId};
 use serde::{Deserialize, Serialize};
 
 pub mod abi;
@@ -49,29 +49,6 @@ pub use spec::{ArbiterSpec, SpecError};
 
 #[cfg(feature = "rpc")]
 pub use rpc::RpcArbiter;
-
-/// The host's name for one interrupt, stable for the life of the ticket.
-///
-/// It is an arbiter's only way to refer to an event: a [`Decision`] echoes the
-/// ticket it was delivered, and the host rejects one it never issued.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
-pub struct TicketId(u64);
-
-impl TicketId {
-    pub const fn new(seq: u64) -> Self {
-        Self(seq)
-    }
-
-    pub const fn get(self) -> u64 {
-        self.0
-    }
-}
-
-impl core::fmt::Display for TicketId {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(f, "{}", self.0)
-    }
-}
 
 /// One instance visible at the moment of the interrupt.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

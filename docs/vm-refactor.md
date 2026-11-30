@@ -375,11 +375,11 @@ pub struct FaultRecord {
     pub instance: InstanceId,
     pub fault: Fault,
     pub action: Box<str>,
-    pub site: Option<Anchor>,
+    pub site: Option<SourceSite>,
 }
 ```
 
-`Scheduler::source_of(instance, pc)` 用 `std::path` 解析 debug 段的相对路径；如果以后 Scheduler 要进 `no_std`，把 site 解析移到 VM。
+`Scheduler::source_of(instance, pc)` 返回未加目录的 `SourceSite`；`SourceSite::resolve(action)` 才把 debug 段的相对路径接到镜像目录上。
 
 ---
 
@@ -866,8 +866,8 @@ P1 → P2 → P3 是顺序依赖；P4 依赖 P3；P5 依赖 P4。
 
 ## 12. 未决项
 
-1. `InstanceId` 已移入零依赖的 `cyberspine-id`，`InstanceRef` 删除；arbiter 通过 serde feature 复用同一类型，边界不再映射。
-2. `Scheduler::source_of` 依赖 `std::path`。若以后 Scheduler 要 `no_std`，把 site 解析移到 `Vm`。
+1. `InstanceId`、`TicketId`、`RegId` 已移入零依赖的 `cyberspine-id`，`InstanceRef` 删除；arbiter 通过 serde feature 复用同一类型，边界不再映射。
+2. `Scheduler::source_of` 只返回 `SourceSite { source, line, column }`，不再依赖 `std::path`；路径拼接在 `SourceSite::resolve(action)` 里，由 VM/运行时调用。
 3. `Status::Parked` / `Step::Parked { reason, pc }` 已改名，`exec.md`/`isa.md` 已同步；`resume` 在已 park 时返回同一个 step。
 4. `VmConfig` / `ArbiterSlot` 的最终字段以实现为准，但所有权不变。
 5. `--decisions` 的 JSON schema 字段名在 P4 定稿；一旦定稿就是契约。

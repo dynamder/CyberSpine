@@ -10,6 +10,7 @@ use cyberspine_core::rig::Fingerprint;
 use cyberspine_diag::{Anchor, Site};
 
 use crate::decisions::{Log, LogError, Record};
+use crate::scheduler::SourceSite;
 use cyberspine_core::exec::InstanceId;
 
 /// One loaded instance. The arbiter never sees this type; it sees the
@@ -121,13 +122,28 @@ impl LoadLedger {
         let loaded = self.loaded_by_id(id)?;
         let debug = loaded.debug.as_ref()?;
         let line = debug.line(pc)?;
-        Some(Anchor::new(
-            resolve_debug_path(&loaded.action, debug.source()),
-            Site::Source {
+        Some(
+            SourceSite {
+                source: debug.source().into(),
                 line: line.line,
                 column: u32::from(line.column),
+            }
+            .resolve(&loaded.action),
+        )
+    }
+}
+
+impl SourceSite {
+    /// The source path a debug segment records is relative to the image's
+    /// directory; a reader needs a path it can open from where it is.
+    pub fn resolve(&self, action: &str) -> Anchor {
+        Anchor::new(
+            resolve_debug_path(action, &self.source),
+            Site::Source {
+                line: self.line,
+                column: self.column,
             },
-        ))
+        )
     }
 }
 

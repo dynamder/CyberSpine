@@ -741,8 +741,11 @@ fn report_faults<B: Backend, P: RigPolicy>(vm: &mut Vm<B, P>) -> Result<(), Erro
                 pc: u32::try_from(pc).unwrap_or(u32::MAX),
             },
         ));
-        if let Some(source) = record.site {
-            diagnostic = diagnostic.label(source, "the instruction came from here");
+        if let Some(site) = record.site {
+            diagnostic = diagnostic.label(
+                site.resolve(&record.action),
+                "the instruction came from here",
+            );
         }
         diagnostics.push(diagnostic);
     }

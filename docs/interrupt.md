@@ -292,7 +292,7 @@ pub trait Arbiter {
 通过安装时的第二个句柄取走——回放与录制不一致就是它的第一个用户。裁决是每个仲裁器都要
 做的，通知不是，所以两者不共用一个 trait。见 [`diagnostics.md`](diagnostics.md) §8。
 
-`InterruptEvent` 带 `TicketId` 而不是内部 `Pending`：仲裁器在类型上**不可能持有或伪造票据**，只能回传收到的那一张。
+`TicketId` 与 `InstanceId` 都来自 `cyberspine-id`。`InterruptEvent` 带 `TicketId` 而不是内部 `Pending`：仲裁器在类型上**不可能持有或伪造票据**，只能回传收到的那一张。
 
 `instance` 是提出中断的实例，不是票据：仲裁器可以拿它做 `Silence` / `Restore`，`Stop` 也隐式
 指向它。没有这个字段时，仲裁器只能拿 `action` 名去 `instances` 里猜提问者，两个实例跑同一动作

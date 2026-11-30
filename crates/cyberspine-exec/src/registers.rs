@@ -28,8 +28,8 @@ impl Registers {
     }
 
     pub fn get_f(&self, id: RegId) -> f32 {
-        // SAFETY: a `RegId` is at most `COUNT - 1` by construction — `new`
-        // rejects larger values and `from_6bit` is crate-private.
+        // SAFETY: a `RegId` is at most `COUNT - 1` by construction:
+        // `RegId::new` rejects every larger value.
         unsafe { *self.f.get_unchecked(usize::from(id.get())) }
     }
 

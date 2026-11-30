@@ -11,7 +11,6 @@ use cyberspine_core::exec::{
     Coroutine, Fault, InstanceId, InterruptError, SensorsView, Status, Step,
 };
 use cyberspine_core::isa::clock::Hz;
-use cyberspine_diag::{Anchor, Site};
 
 use crate::id::IdSource;
 
@@ -30,11 +29,12 @@ pub struct FaultRecord {
     /// The action the instance was running, as the host named it.
     pub action: Box<str>,
     /// Where the faulting instruction came from, for a debug build.
-    pub site: Option<Anchor>,
+    /// The caller resolves this against the action's directory.
+    pub site: Option<SourceSite>,
 }
 
 impl FaultRecord {
-    fn of(coroutine: &Coroutine, site: Option<Anchor>) -> Self {
+    fn of(coroutine: &Coroutine, site: Option<SourceSite>) -> Self {
         Self {
             instance: coroutine.id(),
             fault: coroutine
@@ -238,7 +238,7 @@ impl Scheduler {
 
     /// Where instruction `pc` of `instance` came from, when its image carries a
     /// debug segment that covers it.
-    pub fn source_of(&self, instance: InstanceId, pc: usize) -> Option<Anchor> {
+    pub fn source_of(&self, instance: InstanceId, pc: usize) -> Option<SourceSite> {
         source_of(self.coroutine(instance)?, pc)
     }
 
@@ -427,24 +427,20 @@ impl<'t> Iterator for TraceIter<'t> {
 
 impl ExactSizeIterator for TraceIter<'_> {}
 
-fn source_of(coroutine: &Coroutine, pc: usize) -> Option<Anchor> {
-    let debug = coroutine.image().debug()?;
-    let line = debug.line(pc)?;
-    Some(Anchor::new(
-        resolve_debug_path(coroutine.action(), debug.source()),
-        Site::Source {
-            line: line.line,
-            column: u32::from(line.column),
-        },
-    ))
+/// One `pc` → source position, before the image's directory is applied.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SourceSite {
+    pub source: Box<str>,
+    pub line: u32,
+    pub column: u32,
 }
 
-fn resolve_debug_path(image: &str, source: &str) -> Box<str> {
-    let image = std::path::Path::new(image);
-    match image.parent() {
-        Some(dir) if !dir.as_os_str().is_empty() => {
-            dir.join(source).display().to_string().into_boxed_str()
-        }
-        _ => source.into(),
-    }
+fn source_of(coroutine: &Coroutine, pc: usize) -> Option<SourceSite> {
+    let debug = coroutine.image().debug()?;
+    let line = debug.line(pc)?;
+    Some(SourceSite {
+        source: debug.source().into(),
+        line: line.line,
+        column: u32::from(line.column),
+    })
 }

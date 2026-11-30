@@ -159,7 +159,9 @@ impl Arbitration {
                 pc: parked.pc,
                 tick: parked.tick,
                 reason,
-                site: scheduler.source_of(parked.instance, parked.pc),
+                site: scheduler
+                    .source_of(parked.instance, parked.pc)
+                    .map(|site| site.resolve(coroutine.action())),
             });
             if let Some(arbiter) = self.arbiter.as_mut() {
                 arbiter.deliver(event.clone());
