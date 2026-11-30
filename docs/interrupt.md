@@ -366,7 +366,8 @@ RPC 服务端每个连接一个任务：静默的连接不占住服务，宿主�
 - `Switch` 不是第三种裁决：它是 `actions: [Load { action }]` + `completion: Finished(Stop)`。
   "先 load 后 unload"由"`actions` 在 `completion` 之前执行"保证，不靠约定。
 - `Action` 是原子集：每个操作只动一个对象，失败可跳过，宿主可重放，且都不决定票据的生死。
-- `Unload` 不得指向被裁决实例——那是 `Stop` 的职责。`Silence` / `Restore` 可以，`event.instance`
+- `Unload` 不得指向被裁决实例——那是 `Stop` 的职责；宿主拒绝这种动作并记 `Report::Action`，
+  该轮继续。`Silence` / `Restore` 可以，`event.instance`
   就是被裁决实例的引用；它是非终局的"停身"：实例退出命令合并、保持存活、仍可裁决。
 - 动作集合不固定：`--actions <DIR>` 指向一个目录，`ActionResolver::actions()` 列出它；AI 可以
   在运行期往目录里写新动作，下一次中断的快照就会看到它。

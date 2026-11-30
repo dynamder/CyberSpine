@@ -141,11 +141,13 @@ impl<A: Arbiter> Interrupts<A> {
                 log.write(&Record::new(event, now, &ruling))?;
             }
             let actions = ruling.actions.clone();
+            let interrupted = InstanceRef::new(inflight.ticket.instance.get());
             apply_actions(
                 session,
                 registry,
                 self.resolver.as_deref(),
                 event,
+                interrupted,
                 ruling.actions,
                 &mut reports,
             );
@@ -247,6 +249,7 @@ fn apply_actions<B: Backend, P: RigPolicy>(
     registry: &mut Registry,
     resolver: Option<&dyn ActionResolver>,
     event: EventId,
+    interrupted: InstanceRef,
     actions: Vec<Action>,
     reports: &mut Vec<Report>,
 ) {
@@ -280,6 +283,13 @@ fn apply_actions<B: Backend, P: RigPolicy>(
                 }
             }
             Action::Unload { instance } => {
+                if instance == interrupted {
+                    reports.push(action_report(
+                        event,
+                        "cannot unload the interrupted instance; `Stop` removes it".to_owned(),
+                    ));
+                    continue;
+                }
                 let Some(id) = registry.id_of(instance) else {
                     reports.push(action_report(event, format!("unknown instance {instance}")));
                     continue;
@@ -510,6 +520,36 @@ mod tests {
         );
         assert!(session.instance(interrupted).is_some());
         assert!(session.parked().is_empty(), "the verdict still applied");
+    }
+
+    #[test]
+    fn unloading_the_interrupted_instance_is_refused() {
+        let (mut session, id, mut context) = parked_session();
+        let mut interrupts = Interrupts::new(
+            Scripted::new(vec![ArbiterRuling::finished(
+                vec![Action::Unload {
+                    instance: InstanceRef::new(id.get()),
+                }],
+                ArbiterVerdict::Continue,
+            )]),
+            None,
+            None,
+            ArbiterVerdict::Stop,
+        );
+
+        let reports = interrupts
+            .pump(&mut session, &mut context)
+            .expect("the pump runs");
+
+        assert!(session.instance(id).is_some(), "the instance stays loaded");
+        assert!(session.parked().is_empty(), "the verdict still applied");
+        assert!(
+            reports.iter().any(|report| matches!(
+                report,
+                Report::Action { message, .. } if message.contains("interrupted instance")
+            )),
+            "the refusal is reported"
+        );
     }
 
     #[test]
