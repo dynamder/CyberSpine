@@ -3,10 +3,12 @@
 use std::collections::VecDeque;
 
 use cyberspine_arbiter::{
-    Arbiter, Batch, Completion, Decision, InstanceRef, InterruptEvent, Operation, Ruling, TicketId,
+    Arbiter, Batch, Completion, Decision, InstanceId, InterruptEvent, Notice, NoticeSource,
+    Operation, Ruling, TicketId,
 };
 use cyberspine_core::binfmt::load::VerifiedImage;
 use cyberspine_core::rig::{Fingerprint, Rig};
+use cyberspine_diag::Code;
 use cyberspine_testkit::{action, fmovi, halt, intr, jump, reg, rig, verified, yield_};
 use cyberspine_vm::{
     ActionError, ActionResolver, ArbiterSlot, DummyBackend, LoadError, Permissive, Report, Strict,
@@ -22,7 +24,7 @@ enum Step {
 
 struct Script {
     rounds: VecDeque<Step>,
-    live: Vec<(TicketId, InstanceRef)>,
+    live: Vec<(TicketId, InstanceId)>,
 }
 
 impl Script {
@@ -91,6 +93,14 @@ impl Arbiter for Silent {
     }
 }
 
+struct OneNotice(Option<Notice>);
+
+impl NoticeSource for OneNotice {
+    fn take_notices(&mut self) -> Vec<Notice> {
+        self.0.take().into_iter().collect()
+    }
+}
+
 struct Fixed(VerifiedImage);
 
 impl ActionResolver for Fixed {
@@ -137,7 +147,7 @@ fn stop_in_an_unfinished_round_leaves_the_ticket_live() {
     let (mut vm, id) = start(&rig, interrupting(&rig), config);
     vm.set_arbiter(ArbiterSlot::new(Script::new(vec![
         Step::Unfinished(vec![Operation::Stop {
-            instance: InstanceRef::new(id.get()),
+            instance: InstanceId::new(id.get()),
         }]),
         Step::Finished(vec![Operation::Load {
             action: "next.csp".into(),
@@ -146,10 +156,10 @@ fn stop_in_an_unfinished_round_leaves_the_ticket_live() {
 
     let first = vm.tick().expect("the body cannot fail");
     assert!(vm.instance(id).is_none(), "the stop removed the asker");
-    assert_eq!(vm.loaded().len(), 0, "the asker is gone");
+    assert_eq!(vm.loaded().len(), 1, "the stop is recorded, not erased");
 
     let second = vm.tick().expect("the body cannot fail");
-    assert_eq!(vm.loaded().len(), 1, "the later round still ran");
+    assert_eq!(vm.loaded().len(), 2, "the later round still ran");
     assert!(
         second
             .iter()
@@ -186,7 +196,7 @@ fn a_finished_round_that_stops_the_asker_does_not_resume_it() {
     let (mut vm, id) = start(&rig, interrupting(&rig), VmConfig::default());
     vm.set_arbiter(ArbiterSlot::new(Script::new(vec![Step::Finished(vec![
         Operation::Stop {
-            instance: InstanceRef::new(id.get()),
+            instance: InstanceId::new(id.get()),
         },
     ])])));
 
@@ -220,7 +230,7 @@ fn an_abandoned_ticket_without_an_instance_does_not_panic() {
     let (mut vm, id) = start(&rig, interrupting(&rig), VmConfig::default());
     vm.set_arbiter(ArbiterSlot::new(Script::new(vec![
         Step::Unfinished(vec![Operation::Stop {
-            instance: InstanceRef::new(id.get()),
+            instance: InstanceId::new(id.get()),
         }]),
         Step::Abandon,
     ])));
@@ -236,7 +246,7 @@ fn an_operation_on_an_unknown_instance_is_reported_not_fatal() {
     let (mut vm, _) = start(&rig, interrupting(&rig), VmConfig::default());
     vm.set_arbiter(ArbiterSlot::new(Script::new(vec![Step::Finished(vec![
         Operation::Silence {
-            instance: InstanceRef::new(999),
+            instance: InstanceId::new(999),
         },
     ])])));
 
@@ -267,4 +277,25 @@ fn the_policy_is_fixed_at_construction() {
     let accepted =
         Vm::<_, Permissive>::start(backend(&rig), image, Box::default(), VmConfig::default());
     assert!(accepted.is_ok());
+}
+
+#[test]
+fn replacing_the_arbiter_drains_the_old_notice_source() {
+    let rig = rig(1);
+    let (mut vm, _) = start(&rig, interrupting(&rig), VmConfig::default());
+
+    let notice = Notice::new(Code::new("test.notice"), "old arbiter");
+    let first = ArbiterSlot {
+        arbiter: Box::new(Silent),
+        notices: Some(Box::new(OneNotice(Some(notice)))),
+    };
+    assert!(vm.set_arbiter(first).is_empty());
+
+    let second = ArbiterSlot {
+        arbiter: Box::new(Silent),
+        notices: None,
+    };
+    let notices = vm.set_arbiter(second);
+    assert_eq!(notices.len(), 1);
+    assert_eq!(notices[0].cause.code.as_str(), "test.notice");
 }

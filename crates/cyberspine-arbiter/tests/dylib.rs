@@ -7,7 +7,7 @@
 
 use std::path::PathBuf;
 
-use cyberspine_arbiter::{Arbiter, Completion, InstanceRef, InterruptEvent, TicketId, dylib};
+use cyberspine_arbiter::{Arbiter, Completion, InstanceId, InterruptEvent, TicketId, dylib};
 use cyberspine_testkit as testkit;
 
 fn fixture() -> PathBuf {
@@ -17,7 +17,7 @@ fn fixture() -> PathBuf {
 fn event() -> InterruptEvent {
     InterruptEvent {
         ticket: TicketId::new(7),
-        instance: InstanceRef::new(0),
+        instance: InstanceId::new(0),
         pc: 3,
         tick: 12,
         format: "x={f1}".into(),

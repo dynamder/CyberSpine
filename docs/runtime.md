@@ -62,7 +62,9 @@ cyinevm -i <IMAGE> [-i <IMAGE> ...] [-b <SPEC>] [--on-interrupt stop|continue]
 
 `--report json` 在每次实际运行结束后都会写出终态，包括镜像被拒、fault 与环境失败
 （唯一的例外是退出码 2：clap 在运行之前就结束了这次调用），字段见
-[`diagnostics.md`](diagnostics.md) §5。
+[`diagnostics.md`](diagnostics.md) §5。`instances` 是本次运行的**装载账本**：已经 halt、被
+`Stop` 或 fault 的实例仍然在列，因为“装载过什么”是报告要回答的问题；当前是否还有实例在跑
+由 `outcome` 与 `ticks` 判断。
 
 ---
 

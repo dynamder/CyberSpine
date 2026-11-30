@@ -13,5 +13,6 @@ pub mod coroutine;
 pub mod registers;
 
 pub use coroutine::{
-    Coroutine, Fault, InstanceId, InterruptError, PendingInterrupt, SensorsView, Status, Step,
+    Coroutine, Fault, InterruptError, PendingInterrupt, SensorsView, Status, Step,
 };
+pub use cyberspine_id::InstanceId;

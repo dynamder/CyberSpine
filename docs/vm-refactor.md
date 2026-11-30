@@ -165,7 +165,7 @@ pub enum Step {
 }
 ```
 
-`Status::Interrupted` / `Step::Interrupted` 改名为 `Parked`，与 `parked` 语义统一。
+`Status::Parked` / `Step::Parked`，与 `parked` 语义统一。
 
 `Fault` 仍是 v1 唯一的 `FuelExhausted`。`PendingInterrupt { reason, pc }` 不变。
 
@@ -356,10 +356,10 @@ pub(crate) fn resume_parked(
         .coroutines
         .iter_mut()
         .find(|coroutine| coroutine.id() == instance)
-        .ok_or(InterruptError::NotInterrupted)?;
+        .ok_or(InterruptError::NotParked)?;
 
     if coroutine.status() != Status::Parked {
-        return Err(InterruptError::NotInterrupted);
+        return Err(InterruptError::NotParked);
     }
 
     coroutine.resume_interrupted(reason)
@@ -628,9 +628,9 @@ struct Pending {
 ```rust
 pub enum Operation {
     Load { action: Box<str> },      // action 仍是 CSA 动作名
-    Stop { instance: InstanceRef },
-    Silence { instance: InstanceRef },
-    Restore { instance: InstanceRef },
+    Stop { instance: InstanceId },
+    Silence { instance: InstanceId },
+    Restore { instance: InstanceId },
 }
 
 pub enum Completion {
@@ -652,7 +652,7 @@ pub struct Decision {
 
 pub struct InterruptEvent {
     pub ticket: TicketId,
-    pub instance: InstanceRef,
+    pub instance: InstanceId,
     ...
 }
 
@@ -700,7 +700,7 @@ pub(crate) fn poll(
 
 1. `ticket = self.ticket_ids.issue()`；
 2. 从 `scheduler.coroutine(instance)` 取 `action` / `layer` / `image_hash` / `site` / `reason` 文本；从 `scheduler.coroutines()` 取 `instances`；
-3. 组 `InterruptEvent { ticket, ... }`；协议里的 `InstanceRef` 在这一层映射为 `InstanceId`（`InstanceRef::get()` 是已存在的边界映射）；
+3. 组 `InterruptEvent { ticket, ... }`；协议里的 `InstanceId` 与调度器里的 `InstanceId` 是同一个类型，边界不再映射；
 4. `arbiter.deliver(event.clone())`；
 5. `pending.insert(ticket, Pending { ... })`。
 
@@ -866,8 +866,8 @@ P1 → P2 → P3 是顺序依赖；P4 依赖 P3；P5 依赖 P4。
 
 ## 12. 未决项
 
-1. `InstanceId`（exec）与 `InstanceRef`（arbiter）仍是两个 newtype，映射保存在 `Vm`/`Arbitration` 边界。若要彻底统一，需要引入零依赖的共享 id crate；不在本次范围。
+1. `InstanceId` 已移入零依赖的 `cyberspine-id`，`InstanceRef` 删除；arbiter 通过 serde feature 复用同一类型，边界不再映射。
 2. `Scheduler::source_of` 依赖 `std::path`。若以后 Scheduler 要 `no_std`，把 site 解析移到 `Vm`。
-3. `Status::Parked` / `Step::Parked` 是改名，需要在 `exec.md`/`isa.md` 同步。
+3. `Status::Parked` / `Step::Parked { reason, pc }` 已改名，`exec.md`/`isa.md` 已同步；`resume` 在已 park 时返回同一个 step。
 4. `VmConfig` / `ArbiterSlot` 的最终字段以实现为准，但所有权不变。
 5. `--decisions` 的 JSON schema 字段名在 P4 定稿；一旦定稿就是契约。

@@ -1,8 +1,7 @@
 //! A two-round arbiter that pins the stream contract across a boundary.
 
 use cyberspine_arbiter::{
-    Arbiter, ArbiterError, Batch, Decision, InstanceRef, InterruptEvent, Operation, Ruling,
-    TicketId,
+    Arbiter, ArbiterError, Batch, Decision, InstanceId, InterruptEvent, Operation, Ruling, TicketId,
 };
 
 /// The reason text that makes this fixture report a failure instead of ruling.
@@ -14,7 +13,7 @@ pub const FAILING_REASON: &str = "fail";
 #[derive(Clone, Copy)]
 struct Pending {
     ticket: TicketId,
-    instance: InstanceRef,
+    instance: InstanceId,
 }
 
 /// Answers every event in two rounds: `Unfinished`, then `Finished`.

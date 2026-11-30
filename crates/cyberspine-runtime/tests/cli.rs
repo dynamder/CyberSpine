@@ -1039,6 +1039,42 @@ fn a_halted_run_reports_its_outcome() {
     );
 }
 
+/// `instances` is the load ledger, not the live set: a `Stop` removes the
+/// coroutine but not the fact that it was loaded.
+#[test]
+fn a_stopped_instance_stays_in_the_load_ledger() {
+    let dir = scratch("report-stop-ledger");
+    let image = write_image(&dir, "interrupt.csp", INTERRUPT, MANIFEST);
+
+    let output = run(vec![
+        OsStr::new("-i"),
+        image.as_os_str(),
+        OsStr::new("--ticks"),
+        OsStr::new("5"),
+        OsStr::new("--unpaced"),
+        OsStr::new("--quiet"),
+        OsStr::new("--on-interrupt"),
+        OsStr::new("stop"),
+        OsStr::new("--report"),
+        OsStr::new("json"),
+    ]);
+
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    let value: serde_json::Value =
+        serde_json::from_str(stdout(&output).trim()).expect("the report is json");
+    assert_eq!(
+        value["instances"]
+            .as_array()
+            .expect("instances is an array")
+            .len(),
+        1
+    );
+    assert_eq!(
+        value["instances"][0]["action"].as_str().unwrap(),
+        image.display().to_string()
+    );
+}
+
 /// A faulted run still produces a report: the failure is the most interesting
 /// outcome, not the one that goes unreported.
 #[test]

@@ -8,10 +8,9 @@
 use std::collections::HashMap;
 
 use cyberspine_arbiter::{
-    Arbiter, ArbiterError, Batch, Completion, Decision, InstanceRef, InstanceView, InterruptEvent,
+    Arbiter, ArbiterError, Batch, Completion, Decision, InstanceId, InstanceView, InterruptEvent,
     Operation, TicketId,
 };
-use cyberspine_core::exec::InstanceId;
 
 use crate::id::IdSource;
 use crate::records::DecisionRecord;
@@ -135,14 +134,14 @@ impl Arbitration {
                 .coroutines()
                 .iter()
                 .map(|coroutine| InstanceView {
-                    reference: InstanceRef::new(coroutine.id().get()),
+                    reference: InstanceId::new(coroutine.id().get()),
                     action: coroutine.action().into(),
                     layer: coroutine.layer(),
                 })
                 .collect();
             let event = InterruptEvent {
                 ticket,
-                instance: InstanceRef::new(parked.instance.get()),
+                instance: InstanceId::new(parked.instance.get()),
                 pc: parked.pc,
                 tick: parked.tick,
                 format,
@@ -285,7 +284,7 @@ impl Arbitration {
         let stop = fallback == Fallback::Stop && scheduler.coroutine(pending.instance).is_some();
         let operations = if stop {
             vec![Operation::Stop {
-                instance: InstanceRef::new(pending.instance.get()),
+                instance: InstanceId::new(pending.instance.get()),
             }]
         } else {
             Vec::new()
@@ -334,7 +333,7 @@ fn translate(
     }
 }
 
-fn id_of(reference: InstanceRef, scheduler: &Scheduler) -> Option<InstanceId> {
+fn id_of(reference: InstanceId, scheduler: &Scheduler) -> Option<InstanceId> {
     scheduler
         .coroutines()
         .iter()

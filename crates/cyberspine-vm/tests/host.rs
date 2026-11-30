@@ -200,7 +200,9 @@ fn a_fault_is_recorded_and_outlives_the_instance() {
         host.faults(),
         &[FaultRecord {
             instance: id,
-            fault: Fault::FuelExhausted { pc: 1 }
+            fault: Fault::FuelExhausted { pc: 1 },
+            action: Box::default(),
+            site: None,
         }],
         "the reason survives the slot that held it"
     );
@@ -237,7 +239,9 @@ fn a_faulted_instance_contributes_nothing_that_tick() {
         host.faults(),
         &[FaultRecord {
             instance: id,
-            fault: Fault::FuelExhausted { pc: 3 }
+            fault: Fault::FuelExhausted { pc: 3 },
+            action: Box::default(),
+            site: None,
         }],
         "and it was reported, not swallowed"
     );

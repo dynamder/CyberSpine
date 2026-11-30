@@ -161,11 +161,7 @@ impl<B: Backend, P: RigPolicy> Vm<B, P> {
 
     /// Remove an instance in any state, returning whether it existed.
     pub fn stop(&mut self, id: InstanceId) -> bool {
-        if !self.scheduler.remove(id) {
-            return false;
-        }
-        self.records.remove(id);
-        true
+        self.scheduler.remove(id)
     }
 
     pub fn set_arbiter(&mut self, slot: ArbiterSlot) -> Vec<Notice> {

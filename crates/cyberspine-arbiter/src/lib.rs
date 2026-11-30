@@ -24,6 +24,8 @@
 use core::fmt;
 
 use cyberspine_diag::{Cause, Code};
+
+pub use cyberspine_id::InstanceId;
 use serde::{Deserialize, Serialize};
 
 pub mod abi;
@@ -71,33 +73,10 @@ impl core::fmt::Display for TicketId {
     }
 }
 
-/// A stable handle on one loaded instance, as the arbiter sees it.
-///
-/// The host never reuses a handle, so an action may name an instance across
-/// rounds without it silently becoming someone else.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
-pub struct InstanceRef(u64);
-
-impl InstanceRef {
-    pub const fn new(raw: u64) -> Self {
-        Self(raw)
-    }
-
-    pub const fn get(self) -> u64 {
-        self.0
-    }
-}
-
-impl core::fmt::Display for InstanceRef {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(f, "{}", self.0)
-    }
-}
-
 /// One instance visible at the moment of the interrupt.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InstanceView {
-    pub reference: InstanceRef,
+    pub reference: InstanceId,
     pub action: Box<str>,
     pub layer: u16,
 }
@@ -111,7 +90,7 @@ pub struct InterruptEvent {
     pub ticket: TicketId,
     /// The instance that raised the interrupt. `Stop` addresses it implicitly;
     /// `Silence` and `Restore` may name it explicitly, like any other instance.
-    pub instance: InstanceRef,
+    pub instance: InstanceId,
     /// The `INTR` instruction; the resume point is `pc + 1`.
     pub pc: usize,
     pub tick: u64,
@@ -141,12 +120,12 @@ pub enum Operation {
     Load { action: Box<str> },
     /// Remove an instance. Its commands stop merging, and the body holds the
     /// last published vector (`docs/isa.md` §G10).
-    Stop { instance: InstanceRef },
+    Stop { instance: InstanceId },
     /// Stop merging the instance's commands. It stays alive and adjudicable;
     /// the body keeps the last command for every muscle it no longer claims.
-    Silence { instance: InstanceRef },
+    Silence { instance: InstanceId },
     /// Undo [`Operation::Silence`].
-    Restore { instance: InstanceRef },
+    Restore { instance: InstanceId },
 }
 
 /// Whether a ruling is the last one for its ticket.

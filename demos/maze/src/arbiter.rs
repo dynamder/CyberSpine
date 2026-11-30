@@ -8,7 +8,7 @@
 use std::collections::VecDeque;
 
 use cyberspine_arbiter::{
-    Arbiter, Batch, Completion, Decision, InstanceRef, InterruptEvent, Operation, Ruling, TicketId,
+    Arbiter, Batch, Completion, Decision, InstanceId, InterruptEvent, Operation, Ruling, TicketId,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -42,9 +42,9 @@ impl Turn {
 
 /// Backs the asker off, waits, then hands the body to a left/right image.
 pub struct Junction {
-    fresh: VecDeque<(TicketId, u64, InstanceRef)>,
-    holding: VecDeque<(TicketId, u64, InstanceRef)>,
-    retire: VecDeque<(TicketId, InstanceRef)>,
+    fresh: VecDeque<(TicketId, u64, InstanceId)>,
+    holding: VecDeque<(TicketId, u64, InstanceId)>,
+    retire: VecDeque<(TicketId, InstanceId)>,
     next: Turn,
 }
 
@@ -135,7 +135,7 @@ impl Arbiter for Junction {
     }
 }
 
-fn finished(note: &str, instance: InstanceRef) -> Ruling {
+fn finished(note: &str, instance: InstanceId) -> Ruling {
     Ruling {
         source: "junction".into(),
         note: note.into(),

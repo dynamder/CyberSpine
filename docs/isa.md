@@ -380,7 +380,7 @@ FEXCITE mouth_open, r1     # 写新的命令值
 
 三条指令都会先推进 `pc` 再挂起，所以恢复点是它们的下一条指令。寄存器与实例变量跨挂起存活。
 
-`INTR` 把实例推进到 `Interrupted`：它不写 fault、不结束实例，也不参与 fuel 以外的任何计费。宿主拿到 `(实例, reason, pc)` 后必须显式回答 `Continue`（从 `pc + 1` 继续）或 `Stop`（卸载实例，状态丢弃，身体保持最后命令）。裁决前的任何 `resume` 都是无操作。这是**刻意的 fail-safe**：忘记回答的宿主只会让实例永远停着，而不会把它悄悄放回执行。
+`INTR` 把实例推进到 `Parked`：它不写 fault、不结束实例，也不参与 fuel 以外的任何计费。宿主拿到 `(实例, reason, pc)` 后必须显式回答 `Continue`（从 `pc + 1` 继续）或 `Stop`（卸载实例，状态丢弃，身体保持最后命令）。裁决前的任何 `resume` 都是无操作。这是**刻意的 fail-safe**：忘记回答的宿主只会让实例永远停着，而不会把它悄悄放回执行。
 
 `reason` 是镜像里一张文本模板表的下标（`binfmt.md` §6.6）；模板里的 `{fN}` / `{iN}` / `{vf:name}` / `{vi:name}` 在宿主侧按挂起瞬间的实例状态插值，因此中断原因可以携带上下文，而不需要把数字码表事先约定好。`INTR` 与 `YIELD` / `WAIT` / `HALT` 一样是挂起点：`FEXCITE` 之后没 `FLUSH` 就 `INTR` 是**汇编期硬错误**（`asm.md` §6）。完整设计（含仲裁器边界）见 [`interrupt.md`](interrupt.md)。
 
@@ -704,7 +704,7 @@ struct Coroutine {
     published_values:Box<[f32]>,   // b2：已发布命令向量
     published_mask:  BitVec,
     wake_at: u64,                  // 挂起请求："到 now+k 再跑"
-    status: Status,                // Suspended | Halted | Faulted
+    status: Status,                // Suspended | Parked | Halted | Faulted
     fault: Option<Fault>,          // 为什么死了；宿主在移除前记入 fault 日志
 }
 ```
@@ -724,14 +724,14 @@ struct Coroutine {
 
 ```
 装载 ──▶ Running ──┬── YIELD / WAIT ──▶ 挂起 ──▶ Running
-                   ├── INTR ──────────▶ Interrupted ──宿主 Continue──▶ Running
+                   ├── INTR ──────────▶ Parked ──宿主 Resume──▶ Running
                    ├── HALT ──────────▶ Halted   （动作执行完成）
                    └── fault ─────────▶ Faulted  （贡献同时消失）
 ```
 
 - **装载**：宿主装载一个 `.csp`，分配一个实例。寄存器清零，变量取头段初值，两个 mask 全零。
 - **恢复**：宿主决定"到期"并调用 `resume(snapshot, now)`，实例从 `pc` 执行到挂起 / `HALT` / fault / fuel 耗尽。
-- **中断**：`INTR` 让实例进入 `Interrupted`；它不是结束，也不写 fault。宿主必须显式回答 `Continue` 或 `Stop`，否则实例永远停着（fail-safe）。挂起期间它仍然参与命令合并（保持最后发布值）。
+- **中断**：`INTR` 让实例进入 `Parked`；它不是结束，也不写 fault。宿主必须显式回答 `Continue` 或 `Stop`，否则实例永远停着（fail-safe）。挂起期间它仍然参与命令合并（保持最后发布值）。
 - **卸载**：`Halted`、`Faulted` 以及被 `Stop` 回答的中断实例由宿主从集合中移除；移除后不再被 tick，其命令也不再参与合并。
 
 ### 8.4 宿主每 tick 流程
@@ -745,10 +745,10 @@ fn tick(coroutines: &mut [Coroutine], sensors: &SensorsView, backend: &mut dyn B
 
     // 2. 按装载顺序恢复到期的实例
     for inst in coroutines.iter_mut() {
-        if inst.status == Status::Interrupted { continue; }   // 等宿主裁决
+        if inst.status == Status::Parked { continue; }   // 等宿主裁决
         if inst.wake_at <= *now {
             resume(inst, &prog, &snapshot, *now);  // 推进到挂起 / HALT / fault / fuel 耗尽
-            // Step::Interrupted 会把 (实例, reason, pc, 渲染后的文本) 交给宿主；
+            // Step::Parked 会把 (实例, reason, pc, 渲染后的文本) 交给宿主；
             // 宿主在 tick 之外回答 Continue / Stop。
         }
     }

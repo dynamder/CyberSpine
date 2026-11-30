@@ -247,9 +247,14 @@ version = "0.1.0"
 dependencies = [
  "cyberspine-binfmt",
  "cyberspine-diag",
+ "cyberspine-id",
  "cyberspine-isa",
  "thiserror",
 ]
+
+[[package]]
+name = "cyberspine-id"
+version = "0.1.0"
 
 [[package]]
 name = "cyberspine-isa"

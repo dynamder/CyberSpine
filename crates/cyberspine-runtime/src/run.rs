@@ -500,7 +500,7 @@ enum Ending {
 fn run_loop<B: Backend, P: RigPolicy>(
     vm: &mut Vm<B, P>,
     options: &Options,
-    _sink: &mut Diagnostics,
+    sink: &mut Diagnostics,
     on_event: &mut dyn FnMut(&Report),
 ) -> Result<Ending, Error> {
     if !options.quiet {
@@ -538,7 +538,9 @@ fn run_loop<B: Backend, P: RigPolicy>(
     // `--ticks 0` means "load and validate, do not tick", so it must still open
     // the arbiter, the action directory and the decision log.
     let slot = open_arbiter(options)?;
-    vm.set_arbiter(slot);
+    for notice in vm.set_arbiter(slot) {
+        sink.push(into_diagnostic(notice));
+    }
 
     drive(vm, options, &mut trace, on_event)
 }
@@ -733,19 +735,13 @@ fn report_faults<B: Backend, P: RigPolicy>(vm: &mut Vm<B, P>) -> Result<(), Erro
     let mut diagnostics = Vec::with_capacity(faults.len());
     for record in faults {
         let pc = record.fault.pc();
-        let image = vm
-            .records()
-            .loads()
-            .action_of(record.instance)
-            .unwrap_or("<unknown image>")
-            .to_string();
         let mut diagnostic = Diagnostic::of(&record.fault).at(Anchor::new(
-            image,
+            record.action.clone(),
             Site::Instruction {
                 pc: u32::try_from(pc).unwrap_or(u32::MAX),
             },
         ));
-        if let Some(source) = vm.records().loads().source_of(record.instance, pc) {
+        if let Some(source) = record.site {
             diagnostic = diagnostic.label(source, "the instruction came from here");
         }
         diagnostics.push(diagnostic);

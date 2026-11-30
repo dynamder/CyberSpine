@@ -6,7 +6,7 @@
 
 use cyberspine_arbiter::wire::{self, Hello, Kind, Tick};
 use cyberspine_arbiter::{
-    Arbiter, Batch, Connection, Decision, InstanceRef, InterruptEvent, Ruling, Server, TicketId,
+    Arbiter, Batch, Connection, Decision, InstanceId, InterruptEvent, Ruling, Server, TicketId,
 };
 
 /// Counts what it was asked to deliver and answers one `Finished` per event.
@@ -36,7 +36,7 @@ impl Arbiter for Counter {
 fn event(seq: u64) -> InterruptEvent {
     InterruptEvent {
         ticket: TicketId::new(seq),
-        instance: InstanceRef::new(0),
+        instance: InstanceId::new(0),
         pc: 0,
         tick: 0,
         format: "x".to_owned().into_boxed_str(),

@@ -9,14 +9,14 @@
 use std::time::Duration;
 
 use cyberspine_arbiter::{
-    Arbiter, Batch, Completion, InstanceRef, InterruptEvent, RpcArbiter, TicketId, rpc,
+    Arbiter, Batch, Completion, InstanceId, InterruptEvent, RpcArbiter, TicketId, rpc,
 };
 use cyberspine_arbiter_fixture::Scripted;
 
 fn event() -> InterruptEvent {
     InterruptEvent {
         ticket: TicketId::new(9),
-        instance: InstanceRef::new(0),
+        instance: InstanceId::new(0),
         pc: 1,
         tick: 3,
         format: "x={f1}".into(),

@@ -8,34 +8,12 @@ use crate::registers::Registers;
 use cyberspine_binfmt::load::VerifiedImage;
 use cyberspine_binfmt::plan::{SensorFSource, SensorISource};
 use cyberspine_binfmt::reason::{ReasonView, StoredTemplate};
+use cyberspine_id::InstanceId;
 use cyberspine_isa::clock::{Hz, Seconds};
 use cyberspine_isa::jump::jump_target_unchecked;
 use cyberspine_isa::math;
 use cyberspine_isa::register::RegId;
 use cyberspine_isa::{Insn, OpCode};
-
-/// A stable handle on a loaded coroutine. Ids are never reused.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct InstanceId(u64);
-
-impl InstanceId {
-    /// The id a firmware coroutine gets; it has no host to issue one.
-    pub const FIRMWARE: Self = Self(0);
-
-    pub const fn new(raw: u64) -> Self {
-        Self(raw)
-    }
-
-    pub const fn get(self) -> u64 {
-        self.0
-    }
-}
-
-impl core::fmt::Display for InstanceId {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(f, "{}", self.0)
-    }
-}
 
 /// The per-tick sensor snapshot, frozen for every coroutine in the tick
 /// (`docs/isa.md` §G7).
@@ -59,7 +37,7 @@ impl<'s> SensorsView<'s> {
 pub enum Status {
     Suspended,
     /// Parked on an `INTR` until the host answers it (`docs/isa.md` §4.8).
-    Interrupted,
+    Parked,
     Halted,
     Faulted,
 }
@@ -71,15 +49,15 @@ pub enum Step {
     Waited {
         until: u64,
     },
-    /// The coroutine raised an interrupt and is parked until the host resolves
-    /// it. `pc` is the `INTR` instruction itself; the resume point is `pc + 1`.
-    Interrupted {
+    /// The coroutine is parked until the host resolves the interrupt. `pc` is
+    /// the `INTR` instruction itself; the resume point is `pc + 1`.
+    ///
+    /// A `resume` on an already-parked coroutine returns this same step with the
+    /// pending reason: nothing ran, and the host forgot to resolve it.
+    Parked {
         reason: u32,
         pc: usize,
     },
-    /// `resume` was called while the coroutine was still parked on an interrupt.
-    /// Nothing ran; the host forgot to resolve it.
-    Parked,
     Halted,
     Faulted(Fault),
     /// The coroutine had already terminated; nothing ran.
@@ -123,7 +101,7 @@ pub struct PendingInterrupt {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum InterruptError {
     #[error("the coroutine is not parked on an interrupt")]
-    NotInterrupted,
+    NotParked,
     #[error("the coroutine is parked on reason {expected}, not {given}")]
     WrongReason { expected: u32, given: u32 },
 }
@@ -228,7 +206,15 @@ impl Coroutine {
             // Parked on an interrupt: the host has to answer it first
             // (`docs/isa.md` §4.8). This is not an error and not a terminal
             // state, so it gets its own answer rather than `Dead`.
-            Status::Interrupted => return Step::Parked,
+            Status::Parked => {
+                let pending = self
+                    .interrupt
+                    .expect("a parked coroutine always carries its pending interrupt");
+                return Step::Parked {
+                    reason: pending.reason,
+                    pc: pending.pc,
+                };
+            }
             Status::Halted | Status::Faulted => return Step::Dead,
         }
 
@@ -258,9 +244,9 @@ impl Coroutine {
                     let pc = self.pc;
                     self.pc += 1;
                     self.wake_at = now;
-                    self.status = Status::Interrupted;
+                    self.status = Status::Parked;
                     self.interrupt = Some(PendingInterrupt { reason, pc });
-                    return Step::Interrupted { reason, pc };
+                    return Step::Parked { reason, pc };
                 }
                 Flow::Halt => {
                     self.status = Status::Halted;
@@ -275,8 +261,8 @@ impl Coroutine {
     /// The reason must match the one the host was told about, so a host that
     /// mixes up two interrupts is refused rather than releasing the wrong one.
     pub fn resume_interrupted(&mut self, reason: u32) -> Result<(), InterruptError> {
-        if self.status != Status::Interrupted {
-            return Err(InterruptError::NotInterrupted);
+        if self.status != Status::Parked {
+            return Err(InterruptError::NotParked);
         }
         let pending = self
             .interrupt

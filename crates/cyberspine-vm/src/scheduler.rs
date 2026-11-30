@@ -23,10 +23,27 @@ pub const DEFAULT_TRACE_CAPACITY: usize = 4096;
 /// Removal is silent by nature — the instance disappears — so the reason has to
 /// outlive it. A fault is a bug signal, never a normal ending: it has to reach
 /// the caller instead of dying with the bookkeeping that drops the instance.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FaultRecord {
     pub instance: InstanceId,
     pub fault: Fault,
+    /// The action the instance was running, as the host named it.
+    pub action: Box<str>,
+    /// Where the faulting instruction came from, for a debug build.
+    pub site: Option<Anchor>,
+}
+
+impl FaultRecord {
+    fn of(coroutine: &Coroutine, site: Option<Anchor>) -> Self {
+        Self {
+            instance: coroutine.id(),
+            fault: coroutine
+                .fault()
+                .expect("a `Faulted` coroutine always carries its fault"),
+            action: coroutine.action().into(),
+            site,
+        }
+    }
 }
 
 /// One tick's merged command vector, borrowed out of the trace ring.
@@ -116,13 +133,13 @@ impl Scheduler {
         for coroutine in &mut self.coroutines {
             if matches!(
                 coroutine.status(),
-                Status::Interrupted | Status::Halted | Status::Faulted
+                Status::Parked | Status::Halted | Status::Faulted
             ) || coroutine.wake_at() > now
             {
                 continue;
             }
 
-            if let Step::Interrupted { reason, pc } = coroutine.resume(sensors, now, dt) {
+            if let Step::Parked { reason, pc } = coroutine.resume(sensors, now, dt) {
                 parked.push(Parked {
                     instance: coroutine.id(),
                     reason,
@@ -175,12 +192,11 @@ impl Scheduler {
                     self.silenced.remove(&coroutine.id());
                 }
                 Status::Faulted => {
-                    self.faults.push(FaultRecord {
-                        instance: coroutine.id(),
-                        fault: coroutine
-                            .fault()
-                            .expect("a `Faulted` coroutine always carries its fault"),
-                    });
+                    let fault = coroutine
+                        .fault()
+                        .expect("a `Faulted` coroutine always carries its fault");
+                    let site = source_of(&coroutine, fault.pc());
+                    self.faults.push(FaultRecord::of(&coroutine, site));
                     self.silenced.remove(&coroutine.id());
                 }
                 _ => kept.push(coroutine),
@@ -223,21 +239,12 @@ impl Scheduler {
     /// Where instruction `pc` of `instance` came from, when its image carries a
     /// debug segment that covers it.
     pub fn source_of(&self, instance: InstanceId, pc: usize) -> Option<Anchor> {
-        let coroutine = self.coroutine(instance)?;
-        let debug = coroutine.image().debug()?;
-        let line = debug.line(pc)?;
-        Some(Anchor::new(
-            resolve_debug_path(coroutine.action(), debug.source()),
-            Site::Source {
-                line: line.line,
-                column: u32::from(line.column),
-            },
-        ))
+        source_of(self.coroutine(instance)?, pc)
     }
 
     pub fn is_parked(&self, instance: InstanceId, reason: u32) -> bool {
         self.coroutine(instance).is_some_and(|coroutine| {
-            coroutine.status() == Status::Interrupted
+            coroutine.status() == Status::Parked
                 && coroutine
                     .interrupt()
                     .is_some_and(|pending| pending.reason == reason)
@@ -253,10 +260,10 @@ impl Scheduler {
             .coroutines
             .iter_mut()
             .find(|coroutine| coroutine.id() == instance)
-            .ok_or(InterruptError::NotInterrupted)?;
+            .ok_or(InterruptError::NotParked)?;
 
-        if coroutine.status() != Status::Interrupted {
-            return Err(InterruptError::NotInterrupted);
+        if coroutine.status() != Status::Parked {
+            return Err(InterruptError::NotParked);
         }
 
         coroutine.resume_interrupted(reason)
@@ -419,6 +426,18 @@ impl<'t> Iterator for TraceIter<'t> {
 }
 
 impl ExactSizeIterator for TraceIter<'_> {}
+
+fn source_of(coroutine: &Coroutine, pc: usize) -> Option<Anchor> {
+    let debug = coroutine.image().debug()?;
+    let line = debug.line(pc)?;
+    Some(Anchor::new(
+        resolve_debug_path(coroutine.action(), debug.source()),
+        Site::Source {
+            line: line.line,
+            column: u32::from(line.column),
+        },
+    ))
+}
 
 fn resolve_debug_path(image: &str, source: &str) -> Box<str> {
     let image = std::path::Path::new(image);

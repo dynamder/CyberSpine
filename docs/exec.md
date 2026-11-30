@@ -62,12 +62,12 @@ pub struct Coroutine {
     interrupt: Option<PendingInterrupt>,  // reason 表下标 + INTR 的 pc
 }
 
-pub enum Status { Suspended, Interrupted, Halted, Faulted }
+pub enum Status { Suspended, Parked, Halted, Faulted }
 
 pub struct PendingInterrupt { pub reason: u32, pub pc: usize }
 ```
 
-`Interrupted` 不是结束：实例仍持有全部状态，只是 `resume` 在它上面返回 `Parked`，直到宿主用 `resume_interrupted(reason)` 放行（`isa.md` §4.8）。`reason` 是镜像 reason 表的下标，不是文本——渲染是宿主的事。
+`Parked` 不是结束：实例仍持有全部状态，`resume` 在它上面返回 `Step::Parked { reason, pc }`，直到宿主用 `resume_interrupted(reason)` 放行（`isa.md` §4.8）。`reason` 是镜像 reason 表的下标，不是文本——渲染是宿主的事。
 
 `image` 是字段：一个 coroutine 就是一个可装载、可停止、可替换的运行时实例，不需要 arena、`unsafe` 或 `Arc`（thumbv6m 没有 CAS）。
 
@@ -95,8 +95,8 @@ pub struct PendingInterrupt { pub reason: u32, pub pc: usize }
 pub enum Step {
     Yielded,
     Waited { until: u64 },   // 恢复条件 wake_at <= now，判断权在宿主
-    Interrupted { reason: u32, pc: usize },  // pc 是 INTR 自身；恢复点是 pc + 1
-    Parked,                  // 未放行又 resume：什么都没跑
+    Parked { reason: u32, pc: usize },  // pc 是 INTR 自身；恢复点是 pc + 1
+                                        // 未放行又 resume 时也返回它，什么都没跑
     Halted,
     Faulted(Fault),
     Dead,                    // 实例已终止，本次调用什么都没做
@@ -107,7 +107,7 @@ pub enum Fault {
 }
 ```
 
-`Dead` 不是错误：对已终止实例再 `resume` 是一个可以发生的事实，宿主拿到它就知道自己漏了移除。它把「漏移除」变成可观测行为，而不是 panic 或 UB。`Parked` 同构地覆盖另一个漏处理：宿主忘了回答中断，实例不会因此被误放回执行。
+`Dead` 不是错误：对已终止实例再 `resume` 是一个可以发生的事实，宿主拿到它就知道自己漏了移除。它把「漏移除」变成可观测行为，而不是 panic 或 UB。`Parked` 也覆盖另一个漏处理：宿主忘了回答中断，实例不会因此被误放回执行；再次 `resume` 会带回同一个 reason / pc。
 
 ---
 
@@ -122,7 +122,10 @@ impl Coroutine {
         assert!(sensors.muscles.len() >= self.image.muscles().len());
         match self.status {
             Status::Suspended => {}
-            Status::Interrupted => return Step::Parked,      // 等宿主回答
+            Status::Parked => {                                  // 等宿主回答
+                let pending = self.interrupt.expect("parked carries its reason");
+                return Step::Parked { reason: pending.reason, pc: pending.pc };
+            }
             Status::Halted | Status::Faulted => return Step::Dead,
         }
 
@@ -142,9 +145,9 @@ impl Coroutine {
                     let pc = self.pc;
                     self.pc += 1;
                     self.wake_at = now;
-                    self.status = Status::Interrupted;
+                    self.status = Status::Parked;
                     self.interrupt = Some(PendingInterrupt { reason, pc });
-                    return Step::Interrupted { reason, pc };
+                    return Step::Parked { reason, pc };
                 }
                 Flow::Halt         => { self.status = Status::Halted; return Step::Halted; }
             }

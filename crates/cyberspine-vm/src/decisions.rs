@@ -327,7 +327,7 @@ mod tests {
     fn event(seq: u64) -> InterruptEvent {
         InterruptEvent {
             ticket: TicketId::new(seq),
-            instance: cyberspine_arbiter::InstanceRef::new(0),
+            instance: cyberspine_arbiter::InstanceId::new(0),
             pc: 0,
             tick: 0,
             format: "x".into(),

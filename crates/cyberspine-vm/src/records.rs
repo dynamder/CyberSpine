@@ -1,5 +1,5 @@
 //! The host's record of what is loaded, addressed both by `InstanceId` and by
-//! the arbiter's `InstanceRef`.
+//! the arbiter's `InstanceId`.
 
 use std::path::Path;
 
@@ -102,10 +102,6 @@ impl LoadLedger {
             .and_then(|loaded| loaded.debug.as_ref())
     }
 
-    pub(crate) fn remove(&mut self, id: InstanceId) {
-        self.instances.retain(|loaded| loaded.id != id);
-    }
-
     pub(crate) fn loaded_by_id(&self, id: InstanceId) -> Option<&Loaded> {
         self.instances.iter().find(|loaded| loaded.id == id)
     }
@@ -169,10 +165,6 @@ impl Records {
 
     pub(crate) fn push_load(&mut self, id: InstanceId, identity: Identity, action: Box<str>) {
         self.loads.push(id, identity, action);
-    }
-
-    pub(crate) fn remove(&mut self, id: InstanceId) {
-        self.loads.remove(id);
     }
 
     pub(crate) fn write_decisions(&mut self, records: Vec<DecisionRecord>) -> Result<(), LogError> {

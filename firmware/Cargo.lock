@@ -161,6 +161,7 @@ version = "0.1.0"
 dependencies = [
  "cyberspine-binfmt",
  "cyberspine-diag",
+ "cyberspine-id",
  "cyberspine-isa",
  "thiserror",
 ]
@@ -174,6 +175,10 @@ dependencies = [
  "cortex-m-semihosting",
  "cyberspine-core",
 ]
+
+[[package]]
+name = "cyberspine-id"
+version = "0.1.0"
 
 [[package]]
 name = "cyberspine-isa"

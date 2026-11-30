@@ -48,7 +48,7 @@ CSA 由 AI 在运行期生成，动作集合与失败类型都不是事先可枚
 
 ```
 CSA（guest）              宿主                              用户配置
-INTR reason ──▶ Interrupted ──▶ 票据 + 在途表 ──▶ 仲裁器（linked / dylib / rpc）
+INTR reason ──▶ Parked ──▶ 票据 + 在途表 ──▶ 仲裁器（linked / dylib / rpc）
                     ▲                                   │
                     │                    Unfinished { actions }*（轮）
                     │                                   │
@@ -70,7 +70,7 @@ INTR reason ──▶ Interrupted ──▶ 票据 + 在途表 ──▶ 仲裁�
 
 | 编码 | 助记符 | 操作数 | 语义 |
 |---|---|---|---|
-| 0x72 | `INTR` | `imm`（reason 表下标） | `pc += 1`；状态转 `Interrupted`；返回 `Step::Interrupted { reason, pc }` |
+| 0x72 | `INTR` | `imm`（reason 表下标） | `pc += 1`；状态转 `Parked`；返回 `Step::Parked { reason, pc }` |
 
 - fuel 照常扣 1；`INTR` 与 `YIELD` / `WAIT` / `HALT` 一样是挂起点，因此 `FEXCITE` 未
   `FLUSH` 就 `INTR` 是**汇编期硬错误**。
@@ -80,11 +80,11 @@ INTR reason ──▶ Interrupted ──▶ 票据 + 在途表 ──▶ 仲裁�
 ### 3.2 状态机
 
 ```
-Suspended ──INTR──▶ Interrupted ──resume_interrupted(reason)──▶ Suspended
+Suspended ──INTR──▶ Parked ──resume_interrupted(reason)──▶ Suspended
                          └──────── Stop（宿主卸载）───────────▶ 消失
 ```
 
-- 未放行时 `resume` 返回 `Step::Parked`：不耗 fuel、不动 pc、不跑指令。
+- 未放行时 `resume` 返回 `Step::Parked { reason, pc }`：不耗 fuel、不动 pc、不跑指令。
 - 放行用 `Instance::resume_interrupted(reason)`；reason 不匹配返回 `WrongReason`，实例保持挂起。
 - **fail-safe**：忘记裁决的宿主只会让实例永远停着，不会把它悄悄放回执行。固件这类不实现
   裁决的宿主，默认行为是"停"，不是"继续"。
@@ -134,7 +134,7 @@ INTR "obstacle: x={f3:.2} speed={f5:.2} state={vi:state} {{v2}}"
 
 ### 4.4 渲染
 
-- **在宿主**，于 `Vm` 观察到 `Step::Interrupted` 的瞬间完成。此时实例已冻结，所以取到的
+- **在宿主**，于 `Vm` 观察到 `Step::Parked { reason, pc }` 的瞬间完成。此时实例已冻结，所以取到的
   就是中断点的值。
 - f32 用最短往返 `Display`，`.K` 用定点；i32 十进制；越界变量渲染为 `<missing>`，绝不 panic。
 - 事件同时携带：
@@ -209,7 +209,7 @@ enum Effect {
 }
 ```
 
-- **未完成不是新的实例状态**：实例仍是 `Interrupted`，`Unfinished` 不写任何 VM 字段。
+- **未完成不是新的实例状态**：实例仍是 `Parked`，`Unfinished` 不写任何 VM 字段。
 - `Resume` 不是仲裁器的 `Operation`，而是 `Finished` 的完成效果：同一轮出现
   `Operation::Stop { instance: interrupted }` 时不再追加。
 - `Stop` 不结算票：票在 `Arbitration::pending` 里继续参与后续轮次；`Finished` 只移除票。
@@ -241,14 +241,14 @@ deliver(event) ──▶ arbiter
 
 ```rust
 pub struct InstanceView {
-    pub reference: InstanceRef,      // 不回卷的数字句柄
+    pub reference: InstanceId,      // 不回卷的数字句柄
     pub action: Box<str>,
     pub layer: u16,
 }
 
 pub struct InterruptEvent {
     pub ticket: TicketId,            // 这轮裁决回传的票据
-    pub instance: InstanceRef,       // 提出中断的实例
+    pub instance: InstanceId,       // 提出中断的实例
     pub pc: usize,
     pub tick: u64,
     pub format: Box<str>,            // 稳定判类 key
@@ -261,9 +261,9 @@ pub struct InterruptEvent {
 
 pub enum Operation {
     Load { action: Box<str> },
-    Stop { instance: InstanceRef },
-    Silence { instance: InstanceRef },
-    Restore { instance: InstanceRef },
+    Stop { instance: InstanceId },
+    Silence { instance: InstanceId },
+    Restore { instance: InstanceId },
 }
 
 pub enum Completion {
@@ -457,7 +457,7 @@ cyinevm -i interrupt.csp --replay run.jsonl --trace
 | 帧头（`CSPB` / `CSPA` 共用） | [`crates/cyberspine-frame/src/lib.rs`](../crates/cyberspine-frame/src/lib.rs) |
 | ABI、dylib、rpc、线上消息 | [`crates/cyberspine-plugin/src/`](../crates/cyberspine-plugin/src/) 的 `abi.rs` / `dylib.rs` / `rpc.rs`、[`server.rs`](../crates/cyberspine-plugin/src/server.rs)；arbiter 的消息在 [`crates/cyberspine-arbiter/src/wire.rs`](../crates/cyberspine-arbiter/src/wire.rs) |
 | 在途票据表、`failure` 兜底、动作应用 | [`crates/cyberspine-vm/src/arbitration.rs`](../crates/cyberspine-vm/src/arbitration.rs) |
-| 实例表（`InstanceId` ↔ `InstanceRef`） | [`crates/cyberspine-vm/src/records.rs`](../crates/cyberspine-vm/src/records.rs) |
+| 装载账本（`InstanceId`） | [`crates/cyberspine-vm/src/records.rs`](../crates/cyberspine-vm/src/records.rs) |
 | 装载与登记：一个 VM + 它的实例表 | [`crates/cyberspine-vm/src/vm.rs`](../crates/cyberspine-vm/src/vm.rs) |
 | 宿主观测流 `Report` | [`crates/cyberspine-vm/src/report.rs`](../crates/cyberspine-vm/src/report.rs) |
 | 动作目录 | [`crates/cyberspine-vm/src/actions.rs`](../crates/cyberspine-vm/src/actions.rs) |
@@ -473,7 +473,7 @@ cyinevm -i interrupt.csp --replay run.jsonl --trace
 |---|---|
 | 原因是 u32 码 | CSA 由 AI 实时生成，码表会变成第二份真相；改为文本模板 |
 | 原因只带一个寄存器 | 上下文不足；改为任意寄存器 / 变量插值 |
-| 中断当普通 YIELD，parked 由宿主记 | 忘记裁决会静默放跑；改为 VM 级 `Interrupted` + `Parked` |
+| 中断当普通 YIELD，parked 由宿主记 | 忘记裁决会静默放跑；改为 VM 级 `Parked` + `Parked` |
 | 仲裁器同步阻塞 | 会停掉身体驱动；改为 `deliver` / `take` 非阻塞 |
 | 仲裁器交回镜像字节 | 改为动作引用，由宿主解析 |
 | 动作目录启动时固定 | 违背实时生成的设计初衷；改为事件内的瞬时快照 |
@@ -481,7 +481,7 @@ cyinevm -i interrupt.csp --replay run.jsonl --trace
 | 每个事件恰好一条 `Decision` | 改为 `Unfinished* + Finished`：多轮不必让宿主重投递事件 |
 | 链是宿主的配置 | 链下沉为仲裁器实现；宿主只维护在途表，不设超时、不做链尾兜底 |
 | `InterruptEvent` 携带票据 | 改为 `TicketId` + 只读字段；票据留在宿主，仲裁器不可能持有或伪造 |
-| `InterruptEvent` 不带提问者引用 | `Silence` / `Restore` 只能按 action 名猜；补 `instance: InstanceRef`，`Stop` 仍隐式 |
+| `InterruptEvent` 不带提问者引用 | `Silence` / `Restore` 只能按 action 名猜；补 `instance: InstanceId`，`Stop` 仍隐式 |
 | `Operation::Switch` 当第三种裁决 | `Switch` 是 `Load` + `Stop`；原子集与完成性拆成两个正交维度 |
 | 每个 dylib 调用只执行一次 | ABI 在缓冲不够时会重发同一请求；加 `seq` 缓存，让重发幂等 |
 | 重放只记终局裁决 | 一轮 `Unfinished` 也可能带 `operations`；按轮记录、按 tick 释放 |

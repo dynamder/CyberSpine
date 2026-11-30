@@ -213,12 +213,15 @@ fn an_intr_parks_until_the_host_answers() {
 
     assert_eq!(
         instance.resume(&sensors(), 3, 0.0),
-        Step::Interrupted { reason: 0, pc: 0 }
+        Step::Parked { reason: 0, pc: 0 }
     );
-    assert_eq!(instance.status(), Status::Interrupted);
+    assert_eq!(instance.status(), Status::Parked);
     assert_eq!(instance.interrupt().map(|pending| pending.reason), Some(0));
 
-    assert_eq!(instance.resume(&sensors(), 4, 0.0), Step::Parked);
+    assert_eq!(
+        instance.resume(&sensors(), 4, 0.0),
+        Step::Parked { reason: 0, pc: 0 }
+    );
     assert_eq!(
         instance.pc(),
         1,
@@ -247,7 +250,7 @@ fn answering_the_wrong_reason_is_refused() {
     );
     assert_eq!(
         instance.status(),
-        Status::Interrupted,
+        Status::Parked,
         "a refused answer leaves the instance parked"
     );
 }
@@ -259,6 +262,6 @@ fn a_running_instance_cannot_be_answered() {
 
     assert_eq!(
         instance.resume_interrupted(0),
-        Err(InterruptError::NotInterrupted)
+        Err(InterruptError::NotParked)
     );
 }
