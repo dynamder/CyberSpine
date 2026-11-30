@@ -27,8 +27,8 @@ pub struct CliArgs {
     #[arg(long)]
     pub deny_warnings: bool,
 
-    /// Emit diagnostics as JSON Lines on stdout instead of a terminal rendering
-    /// on stderr. One stream, one record per line (`docs/diagnostics.md`).
+    /// Emit diagnostics as JSON Lines on stderr; `--json` changes the format,
+    /// not the stream. One record per line (`docs/diagnostics.md`).
     #[arg(long)]
     pub json: bool,
 
