@@ -9,12 +9,12 @@ use std::collections::HashMap;
 
 use cyberspine_arbiter::{
     Arbiter, ArbiterError, Batch, Completion, Decision, InstanceId, InstanceView, InterruptEvent,
-    Operation, TicketId,
+    Operation, Ruling, TicketId,
 };
 
 use crate::id::IdSource;
 use crate::records::DecisionRecord;
-use crate::report::Report;
+use crate::report::{Report, RoundTrace};
 use crate::scheduler::{Parked, Scheduler};
 
 /// What a ticket falls back to when the arbiter cannot decide it.
@@ -68,6 +68,7 @@ pub(crate) enum Effect {
     },
 }
 
+#[derive(Default)]
 pub(crate) struct Poll {
     pub effects: Vec<Effect>,
     pub reports: Vec<Report>,
@@ -116,60 +117,35 @@ impl Arbitration {
         available_actions: &[Box<str>],
         now: u64,
     ) -> Poll {
-        let mut poll = Poll {
-            effects: Vec::new(),
-            reports: Vec::new(),
-            decisions: Vec::new(),
-        };
+        let mut poll = Poll::default();
+        self.deliver_parked(parked, scheduler, available_actions, &mut poll);
+        let batch = self.take_batch(now);
+        self.apply_decisions(batch.decisions, scheduler, now, &mut poll);
+        self.apply_abandoned(batch.abandoned, scheduler, now, &mut poll);
+        self.apply_failure(batch.failure, scheduler, now, &mut poll);
+        poll
+    }
 
+    /// Issue one ticket per parked coroutine and hand its event to the arbiter.
+    fn deliver_parked(
+        &mut self,
+        parked: Vec<Parked>,
+        scheduler: &Scheduler,
+        available_actions: &[Box<str>],
+        poll: &mut Poll,
+    ) {
         for parked in parked {
-            let ticket = self.ticket_ids.issue();
-            let Some(coroutine) = scheduler.coroutine(parked.instance) else {
+            let Some((event, report)) = self.event_for(parked, scheduler, available_actions) else {
                 continue;
             };
-            let action: Box<str> = coroutine.action().into();
-            let format: Box<str> = coroutine.image().reason(parked.reason as usize).into();
-            let reason = coroutine.render_reason(parked.reason);
-            let instances = scheduler
-                .coroutines()
-                .iter()
-                .map(|coroutine| InstanceView {
-                    reference: InstanceId::new(coroutine.id().get()),
-                    action: coroutine.action().into(),
-                    layer: coroutine.layer(),
-                })
-                .collect();
-            let event = InterruptEvent {
-                ticket,
-                instance: InstanceId::new(parked.instance.get()),
-                pc: parked.pc,
-                tick: parked.tick,
-                format,
-                reason: reason.clone(),
-                action: action.clone(),
-                instances,
-                actions: available_actions.to_vec(),
-                image_hash: coroutine.image().content_hash(),
-            };
-
-            poll.reports.push(Report::Interrupt {
-                ticket,
-                instance: parked.instance,
-                action,
-                pc: parked.pc,
-                tick: parked.tick,
-                reason,
-                site: scheduler
-                    .source_of(parked.instance, parked.pc)
-                    .map(|site| site.resolve(coroutine.action())),
-            });
             if let Some(arbiter) = self.arbiter.as_mut() {
                 arbiter.deliver(event.clone());
             }
+            poll.reports.push(report);
             self.pending.insert(
-                ticket,
+                event.ticket,
                 Pending {
-                    ticket,
+                    ticket: event.ticket,
                     instance: parked.instance,
                     reason: parked.reason,
                     event,
@@ -177,102 +153,147 @@ impl Arbitration {
                 },
             );
         }
+    }
 
-        let batch = match self.arbiter.as_mut() {
+    fn event_for(
+        &mut self,
+        parked: Parked,
+        scheduler: &Scheduler,
+        available_actions: &[Box<str>],
+    ) -> Option<(InterruptEvent, Report)> {
+        let coroutine = scheduler.coroutine(parked.instance)?;
+        let ticket = self.ticket_ids.issue();
+        let action: Box<str> = coroutine.action().into();
+        let format: Box<str> = coroutine.image().reason(parked.reason as usize).into();
+        let reason = coroutine.render_reason(parked.reason);
+        let instances = scheduler
+            .coroutines()
+            .iter()
+            .map(|coroutine| InstanceView {
+                reference: coroutine.id(),
+                action: coroutine.action().into(),
+                layer: coroutine.layer(),
+            })
+            .collect();
+        let event = InterruptEvent {
+            ticket,
+            instance: parked.instance,
+            pc: parked.pc,
+            tick: parked.tick,
+            format,
+            reason: reason.clone(),
+            action: action.clone(),
+            instances,
+            actions: available_actions.to_vec(),
+            image_hash: coroutine.image().content_hash(),
+        };
+        let report = Report::Interrupt {
+            ticket,
+            instance: parked.instance,
+            action,
+            pc: parked.pc,
+            tick: parked.tick,
+            reason,
+            site: scheduler
+                .source_of(parked.instance, parked.pc)
+                .map(|site| site.resolve(coroutine.action())),
+        };
+        Some((event, report))
+    }
+
+    fn take_batch(&mut self, now: u64) -> Batch {
+        match self.arbiter.as_mut() {
             Some(arbiter) => arbiter.take(now),
             None => Batch::default(),
+        }
+    }
+
+    fn apply_decisions(
+        &mut self,
+        decisions: Vec<Decision>,
+        scheduler: &Scheduler,
+        now: u64,
+        poll: &mut Poll,
+    ) {
+        for decision in decisions {
+            self.apply_decision(decision, scheduler, now, poll);
+        }
+    }
+
+    fn apply_decision(
+        &mut self,
+        decision: Decision,
+        scheduler: &Scheduler,
+        now: u64,
+        poll: &mut Poll,
+    ) {
+        let Decision { ticket, ruling } = decision;
+        let Some(mut pending) = self.pending.remove(&ticket) else {
+            poll.reports.push(Report::Unknown { ticket });
+            return;
         };
 
-        for Decision { ticket, ruling } in batch.decisions {
-            let Some(mut pending) = self.pending.remove(&ticket) else {
-                poll.reports.push(Report::Unknown { ticket });
-                continue;
-            };
-
-            let operations = ruling.operations;
-            let mut stopped = Vec::new();
-            for operation in operations.iter().cloned() {
-                match translate(operation, ticket, scheduler) {
-                    Ok(effect) => {
-                        if let Effect::Stop { instance, .. } = effect {
-                            stopped.push(instance);
-                        }
-                        poll.effects.push(effect);
-                    }
-                    Err(message) => poll.reports.push(Report::Action { ticket, message }),
-                }
+        let Ruling {
+            source,
+            note,
+            operations,
+            completion,
+        } = ruling;
+        let stopped = apply_operations(ticket, &operations, scheduler, poll);
+        match completion {
+            Completion::Unfinished => {
+                record_unfinished(&mut pending, ticket, source, note, operations, now, poll);
+                self.pending.insert(ticket, pending);
             }
-
-            match ruling.completion {
-                Completion::Unfinished => {
-                    let round = pending.trail.len() + 1;
-                    poll.reports.push(Report::Round {
+            Completion::Finished => {
+                if !stopped.contains(&pending.instance)
+                    && scheduler.is_parked(pending.instance, pending.reason)
+                {
+                    poll.effects.push(Effect::Resume {
                         ticket,
-                        tick: now,
-                        round,
-                        source: ruling.source.clone(),
-                        note: ruling.note.clone(),
-                        operations: operations.clone(),
-                    });
-                    pending.trail.push(Round {
-                        source: ruling.source,
-                        note: ruling.note,
-                    });
-                    self.pending.insert(ticket, pending);
-                }
-                Completion::Finished => {
-                    let last = pending.trail.last().map(|round| crate::report::RoundTrace {
-                        source: round.source.clone(),
-                        note: round.note.clone(),
-                    });
-                    poll.reports.push(Report::Finished {
-                        ticket,
-                        tick: now,
-                        rounds: pending.trail.len(),
-                        last,
-                        note: ruling.note,
-                        operations: operations.clone(),
-                        completion: Completion::Finished,
-                    });
-                    if !stopped.contains(&pending.instance)
-                        && scheduler.is_parked(pending.instance, pending.reason)
-                    {
-                        poll.effects.push(Effect::Resume {
-                            ticket,
-                            instance: pending.instance,
-                            reason: pending.reason,
-                        });
-                    }
-                    poll.decisions.push(DecisionRecord {
-                        ticket,
-                        tick: now,
-                        operations,
-                        completion: Completion::Finished,
+                        instance: pending.instance,
+                        reason: pending.reason,
                     });
                 }
+                record_finished(&pending, ticket, note, operations, now, poll);
             }
         }
+    }
 
-        for ticket in batch.abandoned {
+    fn apply_abandoned(
+        &mut self,
+        abandoned: Vec<TicketId>,
+        scheduler: &Scheduler,
+        now: u64,
+        poll: &mut Poll,
+    ) {
+        for ticket in abandoned {
             let Some(pending) = self.pending.remove(&ticket) else {
                 continue;
             };
             poll.reports.push(Report::Abandoned { ticket });
-            Self::settle(pending, self.fallback, scheduler, now, &mut poll);
+            Self::settle(pending, self.fallback, scheduler, now, poll);
         }
+    }
 
-        if let Some(error) = batch.failure {
-            poll.reports.push(Report::Failed {
-                cause: error.cause().clone(),
-            });
-            let fallback = self.fallback;
-            for (_, pending) in self.pending.drain() {
-                Self::settle(pending, fallback, scheduler, now, &mut poll);
-            }
-            self.failure = Some(error);
+    fn apply_failure(
+        &mut self,
+        failure: Option<ArbiterError>,
+        scheduler: &Scheduler,
+        now: u64,
+        poll: &mut Poll,
+    ) {
+        let Some(error) = failure else {
+            return;
+        };
+        poll.reports.push(Report::Failed {
+            cause: error.cause().clone(),
+        });
+        let fallback = self.fallback;
+        for (_, pending) in self.pending.drain() {
+            Self::settle(pending, fallback, scheduler, now, poll);
         }
-
-        poll
+        self.failure = Some(error);
     }
 
     /// Settle one ticket with the fallback, recording the decision.
@@ -286,20 +307,12 @@ impl Arbitration {
         let stop = fallback == Fallback::Stop && scheduler.coroutine(pending.instance).is_some();
         let operations = if stop {
             vec![Operation::Stop {
-                instance: InstanceId::new(pending.instance.get()),
+                instance: pending.instance,
             }]
         } else {
             Vec::new()
         };
-        for operation in operations.iter().cloned() {
-            match translate(operation, pending.ticket, scheduler) {
-                Ok(effect) => poll.effects.push(effect),
-                Err(message) => poll.reports.push(Report::Action {
-                    ticket: pending.ticket,
-                    message,
-                }),
-            }
-        }
+        apply_operations(pending.ticket, &operations, scheduler, poll);
         if fallback == Fallback::Continue && scheduler.is_parked(pending.instance, pending.reason) {
             poll.effects.push(Effect::Resume {
                 ticket: pending.ticket,
@@ -314,6 +327,77 @@ impl Arbitration {
             completion: Completion::Finished,
         });
     }
+}
+
+fn apply_operations(
+    ticket: TicketId,
+    operations: &[Operation],
+    scheduler: &Scheduler,
+    poll: &mut Poll,
+) -> Vec<InstanceId> {
+    let mut stopped = Vec::new();
+    for operation in operations.iter().cloned() {
+        match translate(operation, ticket, scheduler) {
+            Ok(effect) => {
+                if let Effect::Stop { instance, .. } = effect {
+                    stopped.push(instance);
+                }
+                poll.effects.push(effect);
+            }
+            Err(message) => poll.reports.push(Report::Action { ticket, message }),
+        }
+    }
+    stopped
+}
+
+fn record_unfinished(
+    pending: &mut Pending,
+    ticket: TicketId,
+    source: Box<str>,
+    note: Box<str>,
+    operations: Vec<Operation>,
+    now: u64,
+    poll: &mut Poll,
+) {
+    let round = pending.trail.len() + 1;
+    poll.reports.push(Report::Round {
+        ticket,
+        tick: now,
+        round,
+        source: source.clone(),
+        note: note.clone(),
+        operations,
+    });
+    pending.trail.push(Round { source, note });
+}
+
+fn record_finished(
+    pending: &Pending,
+    ticket: TicketId,
+    note: Box<str>,
+    operations: Vec<Operation>,
+    now: u64,
+    poll: &mut Poll,
+) {
+    let last = pending.trail.last().map(|round| RoundTrace {
+        source: round.source.clone(),
+        note: round.note.clone(),
+    });
+    poll.reports.push(Report::Finished {
+        ticket,
+        tick: now,
+        rounds: pending.trail.len(),
+        last,
+        note,
+        operations: operations.clone(),
+        completion: Completion::Finished,
+    });
+    poll.decisions.push(DecisionRecord {
+        ticket,
+        tick: now,
+        operations,
+        completion: Completion::Finished,
+    });
 }
 
 fn translate(
@@ -339,6 +423,6 @@ fn id_of(reference: InstanceId, scheduler: &Scheduler) -> Option<InstanceId> {
     scheduler
         .coroutines()
         .iter()
-        .find(|coroutine| coroutine.id().get() == reference.get())
+        .find(|coroutine| coroutine.id() == reference)
         .map(|coroutine| coroutine.id())
 }
