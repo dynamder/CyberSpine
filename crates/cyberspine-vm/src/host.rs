@@ -27,37 +27,15 @@
 
 use core::marker::PhantomData;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use cyberspine_core::binfmt::load::VerifiedImage;
-use cyberspine_core::exec::{
-    Coroutine, Fault, InstanceId, InterruptError, SensorsView, Status, Step,
-};
+use cyberspine_core::exec::{Coroutine, InstanceId, InterruptError, SensorsView, Status};
 use cyberspine_core::isa::clock::Hz;
 use cyberspine_core::rig::{BoundFingerprint, Fingerprint};
 
 use crate::backend::{Backend, BackendError, Shape, Snapshot};
-
-/// How many one-tick command vectors a fresh trace holds.
-pub const DEFAULT_TRACE_CAPACITY: usize = 4096;
-
-/// Why an instance is gone (`docs/isa.md` §G12).
-///
-/// Removal is silent by nature — the instance disappears — so the reason has to
-/// outlive it. A fault is a bug signal, never a normal ending: it has to reach
-/// the caller instead of dying with the bookkeeping that drops the instance.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct FaultRecord {
-    pub instance: InstanceId,
-    pub fault: Fault,
-}
-
-/// One tick's merged command vector, borrowed out of the trace ring.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct TickRef<'t> {
-    pub now: u64,
-    pub commands: &'t [Option<f32>],
-}
+use crate::scheduler::{FaultRecord, Scheduler, TraceIter};
 
 /// One interrupt a guest raised, ready for the host to answer.
 ///
@@ -302,31 +280,21 @@ impl<B: Backend, P: RigPolicy> Host<B, P> {
         let mut session = Session {
             backend: self.backend,
             shape,
-            hz,
-            dt: hz.dt(),
-            coroutines: Vec::new(),
-            silenced: HashSet::new(),
+            scheduler: Scheduler::new(shape.muscles, hz),
             pending: HashMap::new(),
-            merge_order: Vec::new(),
-            faults: Vec::new(),
             interrupts: Vec::new(),
             next_seq: 0,
             rig_f: vec![0.0; shape.sensors_f],
             rig_i: vec![0; shape.sensors_i],
             rig_muscles: vec![0.0; shape.muscles],
-            merged: vec![None; shape.muscles],
-            now: 0,
             accumulator: 0.0,
             max_ticks_per_frame: 8,
             overruns: 0,
-            next_id: 0,
-            tracing: false,
-            trace: Trace::new(0, shape.muscles),
             _policy: PhantomData,
         };
-        // `admit` already passed for this exact image, so the push cannot fail;
-        // it goes through the same private path a later `load` uses.
-        let id = session.push(image, action);
+        // `admit` already passed for this exact image, so the insert cannot
+        // fail; it goes through the same private path a later `load` uses.
+        let id = session.scheduler.insert(image, action);
         Ok((session, id))
     }
 }
@@ -365,45 +333,32 @@ fn check_shape(host: Shape, image: Shape) -> Result<(), LoadError> {
     Ok(())
 }
 
-/// Several coroutines over one rig, advanced together.
+/// A backend, its frozen shape, and the scheduler that drives the coroutines.
 pub struct Session<B: Backend, P: RigPolicy = Strict> {
     backend: B,
     shape: Shape,
-    hz: Hz,
-    dt: f32,
-    coroutines: Vec<Coroutine>,
-    /// Set by [`Session::set_silenced`]: the coroutine stops contributing to the
-    /// merge while staying alive and adjudicable.
-    silenced: HashSet<InstanceId>,
-    /// The sequence number of the interrupt each parked coroutine is waiting on.
-    /// Host bookkeeping, not VM state: the coroutine only knows its reason.
+    scheduler: Scheduler,
+    /// The ticket sequence each parked instance is waiting on. Ticket identity
+    /// belongs to the layer above; a session only remembers which one is live.
     pending: HashMap<InstanceId, u64>,
-    merge_order: Vec<usize>,
-    faults: Vec<FaultRecord>,
     interrupts: Vec<Interrupt>,
     next_seq: u64,
     rig_f: Vec<f32>,
     rig_i: Vec<i32>,
     rig_muscles: Vec<f32>,
-    /// The tick's command vector, reused so the loop allocates nothing.
-    merged: Vec<Option<f32>>,
-    now: u64,
     accumulator: f64,
     max_ticks_per_frame: u32,
     overruns: u64,
-    next_id: u64,
-    tracing: bool,
-    trace: Trace,
     _policy: PhantomData<P>,
 }
 
 impl<B: Backend, P: RigPolicy> core::fmt::Debug for Session<B, P> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("Session")
-            .field("hz", &self.hz)
+            .field("hz", &self.scheduler.hz())
             .field("shape", &self.shape)
-            .field("now", &self.now)
-            .field("instances", &self.coroutines.len())
+            .field("now", &self.scheduler.now())
+            .field("instances", &self.scheduler.coroutines().len())
             .finish_non_exhaustive()
     }
 }
@@ -419,9 +374,6 @@ impl<B: Backend, P: RigPolicy> Session<B, P> {
     }
 
     /// Load another action and remember the name it was loaded under.
-    ///
-    /// The name is what an interrupt reports; the image itself only carries the
-    /// bytes and the source map, not the path the host found it at.
     pub fn load_named(
         &mut self,
         image: VerifiedImage,
@@ -429,24 +381,13 @@ impl<B: Backend, P: RigPolicy> Session<B, P> {
     ) -> Result<InstanceId, LoadError> {
         admit::<B, P>(&self.backend, self.shape, &image)?;
         let hz = image.header().hz;
-        if hz != self.hz {
+        if hz != self.scheduler.hz() {
             return Err(LoadError::Hz {
                 declared: hz.get(),
-                host: self.hz.get(),
+                host: self.scheduler.hz().get(),
             });
         }
-        Ok(self.push(image, action))
-    }
-
-    /// Admit an image whose checks have already passed.
-    fn push(&mut self, image: VerifiedImage, action: Box<str>) -> InstanceId {
-        let id = InstanceId::new(self.next_id);
-        self.next_id += 1;
-
-        self.coroutines
-            .push(Coroutine::with_identity(id, action, image));
-        self.rebuild_merge_order();
-        id
+        Ok(self.scheduler.insert(image, action))
     }
 
     /// One tick: sample, resume everything due, merge, hand over, step.
@@ -460,19 +401,42 @@ impl<B: Backend, P: RigPolicy> Session<B, P> {
     /// point, so a caller must stop ticking this session.
     pub fn tick(&mut self) -> Result<(), BackendError> {
         self.sample()?;
-        self.resume_due();
 
-        self.merge();
-        self.backend.commit(&self.merged, self.dt)?;
-        self.backend.step(self.dt)?;
+        let parked = {
+            let sensors = SensorsView::new(&self.rig_f, &self.rig_i, &self.rig_muscles);
+            self.scheduler.resume(&sensors)
+        };
 
-        if self.tracing {
-            let now = self.now;
-            self.trace.push(now, &self.merged);
+        let mut interrupts = Vec::new();
+        for parked in parked {
+            // The coroutine is frozen from here until it is answered, so this is
+            // the one moment the template and the values agree.
+            let coroutine = self
+                .scheduler
+                .coroutine(parked.instance)
+                .expect("a parked coroutine is still in the scheduler");
+            let format: Box<str> = coroutine.image().reason(parked.reason as usize).into();
+            let reason = coroutine.render_reason(parked.reason);
+            let seq = self.next_seq;
+            self.next_seq += 1;
+            self.pending.insert(parked.instance, seq);
+            interrupts.push(Interrupt {
+                instance: parked.instance,
+                pc: parked.pc,
+                tick: parked.tick,
+                format,
+                reason,
+                reason_id: parked.reason,
+                seq,
+            });
         }
 
-        self.now += 1;
-        self.remove_terminated();
+        let dt = self.scheduler.dt();
+        let commands = self.scheduler.merge();
+        self.backend.commit(commands, dt)?;
+        self.backend.step(self.scheduler.dt())?;
+        self.scheduler.end_tick();
+        self.interrupts.extend(interrupts);
         Ok(())
     }
 
@@ -485,7 +449,7 @@ impl<B: Backend, P: RigPolicy> Session<B, P> {
     /// about the body instead of losing it behind a loop.
     pub fn advance(&mut self, seconds: f64) -> Result<(), BackendError> {
         self.accumulator += seconds.max(0.0);
-        let dt = f64::from(self.dt);
+        let dt = f64::from(self.scheduler.dt());
         let mut ticks = 0;
         while self.accumulator >= dt {
             if ticks >= self.max_ticks_per_frame {
@@ -501,15 +465,15 @@ impl<B: Backend, P: RigPolicy> Session<B, P> {
     }
 
     pub fn now(&self) -> u64 {
-        self.now
+        self.scheduler.now()
     }
 
     pub fn dt(&self) -> f32 {
-        self.dt
+        self.scheduler.dt()
     }
 
     pub fn hz(&self) -> Hz {
-        self.hz
+        self.scheduler.hz()
     }
 
     /// The shape every image in this session had to agree with.
@@ -522,7 +486,7 @@ impl<B: Backend, P: RigPolicy> Session<B, P> {
     }
 
     pub fn instances(&self) -> usize {
-        self.coroutines.len()
+        self.scheduler.coroutines().len()
     }
 
     /// No instances at all — everything halted or faulted.
@@ -531,13 +495,11 @@ impl<B: Backend, P: RigPolicy> Session<B, P> {
     /// needs driving. A caller uses this to decide whether to keep a frame loop
     /// running, not to skip [`Session::tick`].
     pub fn is_idle(&self) -> bool {
-        self.coroutines.is_empty()
+        self.scheduler.is_idle()
     }
 
     pub fn instance(&self, id: InstanceId) -> Option<&Coroutine> {
-        self.coroutines
-            .iter()
-            .find(|coroutine| coroutine.id() == id)
+        self.scheduler.coroutine(id)
     }
 
     pub fn backend(&self) -> &B {
@@ -550,33 +512,26 @@ impl<B: Backend, P: RigPolicy> Session<B, P> {
 
     /// Start or stop recording the per-tick command vector.
     ///
-    /// Turning tracing on allocates the ring ([`DEFAULT_TRACE_CAPACITY`] ticks,
+    /// Turning tracing on allocates the ring ([`crate::scheduler::DEFAULT_TRACE_CAPACITY`] ticks,
     /// or whatever [`Session::set_trace_capacity`] last asked for); turning it off
     /// clears it and keeps the allocation.
     pub fn set_tracing(&mut self, tracing: bool) {
-        self.tracing = tracing;
-        if tracing {
-            if self.trace.capacity() == 0 {
-                self.trace = Trace::new(DEFAULT_TRACE_CAPACITY, self.shape.muscles);
-            }
-        } else {
-            self.trace.clear();
-        }
+        self.scheduler.set_tracing(tracing);
     }
 
     pub fn tracing(&self) -> bool {
-        self.tracing
+        self.scheduler.tracing()
     }
 
     /// Resize the ring. Zero turns recording into a no-op that still counts
     /// [`Session::trace_dropped`].
     pub fn set_trace_capacity(&mut self, ticks: usize) {
-        self.trace = Trace::new(ticks, self.shape.muscles);
+        self.scheduler.set_trace_capacity(ticks);
     }
 
     /// The recorded ticks, oldest first.
     pub fn trace(&self) -> TraceIter<'_> {
-        self.trace.iter()
+        self.scheduler.trace()
     }
 
     /// How many tick records were overwritten by later ones.
@@ -585,12 +540,12 @@ impl<B: Backend, P: RigPolicy> Session<B, P> {
     /// see this number grow, and that is the honest signal that its window is
     /// shorter than the run.
     pub fn trace_dropped(&self) -> u64 {
-        self.trace.dropped()
+        self.scheduler.trace_dropped()
     }
 
     /// Every fault since the last [`Session::take_faults`], oldest first.
     pub fn faults(&self) -> &[FaultRecord] {
-        &self.faults
+        self.scheduler.faults()
     }
 
     /// Drain the fault log: the records the caller has not been told about yet.
@@ -599,7 +554,7 @@ impl<B: Backend, P: RigPolicy> Session<B, P> {
     /// record would be exactly the silence this log exists to rule out. A caller
     /// that never drains it therefore grows without bound.
     pub fn take_faults(&mut self) -> Vec<FaultRecord> {
-        core::mem::take(&mut self.faults)
+        self.scheduler.take_faults()
     }
 
     /// Every interrupt the caller has not drained yet, oldest first.
@@ -619,7 +574,8 @@ impl<B: Backend, P: RigPolicy> Session<B, P> {
 
     /// Instances parked on an interrupt, in load order.
     pub fn parked(&self) -> Vec<InstanceId> {
-        self.coroutines
+        self.scheduler
+            .coroutines()
             .iter()
             .filter(|coroutine| coroutine.status() == Status::Interrupted)
             .map(|coroutine| coroutine.id())
@@ -635,17 +591,16 @@ impl<B: Backend, P: RigPolicy> Session<B, P> {
     ///
     /// [`Ruling::Finished`] is the S1 contract: `Continue` releases the instance,
     /// `Stop` removes it and its state, and the ticket is consumed either way.
-    /// A stale ticket stays harmless because `seq` is checked against the parked instance.
+    /// A stale ticket stays harmless because `seq` is checked against the parked
+    /// instance.
     pub fn resolve(
         &mut self,
         interrupt: Interrupt,
         ruling: Ruling,
     ) -> Result<Resolution, DecideError> {
-        let index = self
-            .coroutines
-            .iter()
-            .position(|coroutine| coroutine.id() == interrupt.instance)
-            .ok_or(DecideError::UnknownInstance(interrupt.instance))?;
+        if self.scheduler.coroutine(interrupt.instance).is_none() {
+            return Err(DecideError::UnknownInstance(interrupt.instance));
+        }
         if self.pending.get(&interrupt.instance).copied() != Some(interrupt.seq) {
             return Err(DecideError::Stale);
         }
@@ -654,21 +609,23 @@ impl<B: Backend, P: RigPolicy> Session<B, P> {
             Ruling::Unfinished => {
                 // `pending` is set when the coroutine turns `Interrupted` and
                 // cleared when it leaves, so the check above already proves it.
-                debug_assert_eq!(self.coroutines[index].status(), Status::Interrupted);
+                debug_assert!(
+                    self.scheduler
+                        .is_parked(interrupt.instance, interrupt.reason_id())
+                );
                 Ok(Resolution::Parked(interrupt))
             }
             Ruling::Finished(Verdict::Continue) => {
-                self.coroutines[index].resume_interrupted(interrupt.reason_id)?;
+                self.scheduler
+                    .resume_parked(interrupt.instance, interrupt.reason_id)?;
                 self.pending.remove(&interrupt.instance);
                 Ok(Resolution::Settled)
             }
             Ruling::Finished(Verdict::Stop) => {
-                self.coroutines.remove(index);
+                self.scheduler.remove(interrupt.instance);
                 self.pending.remove(&interrupt.instance);
-                self.silenced.remove(&interrupt.instance);
                 self.interrupts
                     .retain(|pending| pending.instance != interrupt.instance);
-                self.rebuild_merge_order();
                 Ok(Resolution::Settled)
             }
         }
@@ -679,15 +636,11 @@ impl<B: Backend, P: RigPolicy> Session<B, P> {
     /// This is what "stop and switch actions" is built from: unload the one that
     /// is done, then [`Session::load`] the next.
     pub fn unload(&mut self, id: InstanceId) -> bool {
-        let before = self.coroutines.len();
-        self.coroutines.retain(|coroutine| coroutine.id() != id);
-        if self.coroutines.len() == before {
+        if !self.scheduler.remove(id) {
             return false;
         }
         self.pending.remove(&id);
-        self.silenced.remove(&id);
         self.interrupts.retain(|pending| pending.instance != id);
-        self.rebuild_merge_order();
         true
     }
 
@@ -704,15 +657,7 @@ impl<B: Backend, P: RigPolicy> Session<B, P> {
     ///
     /// Returns whether the instance exists.
     pub fn set_silenced(&mut self, id: InstanceId, silenced: bool) -> bool {
-        if !self.coroutines.iter().any(|coroutine| coroutine.id() == id) {
-            return false;
-        }
-        if silenced {
-            self.silenced.insert(id);
-        } else {
-            self.silenced.remove(&id);
-        }
-        true
+        self.scheduler.silence(id, silenced)
     }
 
     pub fn set_max_ticks_per_frame(&mut self, ticks: u32) {
@@ -727,208 +672,4 @@ impl<B: Backend, P: RigPolicy> Session<B, P> {
         };
         self.backend.sample(&mut snapshot)
     }
-
-    fn resume_due(&mut self) {
-        let now = self.now;
-        let dt = self.dt;
-        let sensors = SensorsView::new(&self.rig_f, &self.rig_i, &self.rig_muscles);
-        let mut next_seq = self.next_seq;
-        let mut interrupts = Vec::new();
-        let mut pending = Vec::new();
-
-        for coroutine in &mut self.coroutines {
-            // A parked coroutine is not resumed: its verdict has not arrived.
-            if coroutine.status() == Status::Interrupted {
-                continue;
-            }
-            if coroutine.wake_at() > now {
-                continue;
-            }
-            let step = coroutine.resume(&sensors, now, dt);
-            let Step::Interrupted { reason, pc } = step else {
-                continue;
-            };
-
-            // The coroutine is frozen from here until it is answered, so this is
-            // the one moment the template and the values agree.
-            let format: Box<str> = coroutine.image().reason(reason as usize).into();
-            let reason_text = coroutine.render_reason(reason);
-            let seq = next_seq;
-            next_seq += 1;
-            pending.push((coroutine.id(), seq));
-            interrupts.push(Interrupt {
-                instance: coroutine.id(),
-                pc,
-                tick: now,
-                format,
-                reason: reason_text,
-                reason_id: reason,
-                seq,
-            });
-        }
-
-        for (id, seq) in pending {
-            self.pending.insert(id, seq);
-        }
-        self.next_seq = next_seq;
-        self.interrupts.extend(interrupts);
-    }
-
-    /// Rebuild this tick's command vector in place: `None` for every muscle no
-    /// instance published, and nothing allocated.
-    fn merge(&mut self) {
-        self.merged.fill(None);
-        for &index in &self.merge_order {
-            let coroutine = &self.coroutines[index];
-            // A silenced coroutine is alive and adjudicable, but unheard: the
-            // body keeps the last command for every muscle it no longer claims.
-            if self.silenced.contains(&coroutine.id()) {
-                continue;
-            }
-            // G12: a fault takes its contributions with it, in the same tick.
-            if coroutine.status() == Status::Faulted {
-                continue;
-            }
-            for (muscle, slot) in self.merged.iter_mut().enumerate() {
-                if let Some(value) = coroutine.published(muscle) {
-                    *slot = Some(value);
-                }
-            }
-        }
-    }
-
-    /// Drop the instances that ended this tick, keeping their reasons.
-    ///
-    /// `Halted` is a normal ending. `Faulted` is a bug signal, and this is the
-    /// last moment its reason exists — the instance is about to disappear
-    /// (`docs/isa.md` §G12).
-    fn remove_terminated(&mut self) {
-        let before = self.coroutines.len();
-        let mut faults = Vec::new();
-        self.coroutines.retain(|coroutine| {
-            // A parked coroutine is alive and waiting for a verdict, not gone.
-            if matches!(coroutine.status(), Status::Suspended | Status::Interrupted) {
-                return true;
-            }
-            if let Some(fault) = coroutine.fault() {
-                faults.push(FaultRecord {
-                    instance: coroutine.id(),
-                    fault,
-                });
-            }
-            false
-        });
-        self.faults.append(&mut faults);
-        if self.coroutines.len() != before {
-            self.rebuild_merge_order();
-        }
-    }
-
-    fn rebuild_merge_order(&mut self) {
-        self.merge_order.clear();
-        self.merge_order.extend(0..self.coroutines.len());
-        self.merge_order
-            .sort_by_key(|&index| self.coroutines[index].layer());
-    }
 }
-
-/// A fixed-capacity ring of tick records.
-///
-/// Commands live in one flat arena rather than a `Vec` per tick, so recording a
-/// tick copies bytes and never allocates.
-struct Trace {
-    now: Vec<u64>,
-    commands: Vec<Option<f32>>,
-    muscles: usize,
-    len: usize,
-    head: usize,
-    dropped: u64,
-}
-
-impl Trace {
-    fn new(capacity: usize, muscles: usize) -> Self {
-        Self {
-            now: vec![0; capacity],
-            commands: vec![None; capacity * muscles],
-            muscles,
-            len: 0,
-            head: 0,
-            dropped: 0,
-        }
-    }
-
-    fn capacity(&self) -> usize {
-        self.now.len()
-    }
-
-    fn dropped(&self) -> u64 {
-        self.dropped
-    }
-
-    fn clear(&mut self) {
-        self.len = 0;
-        self.head = 0;
-        self.dropped = 0;
-    }
-
-    fn push(&mut self, now: u64, commands: &[Option<f32>]) {
-        let capacity = self.capacity();
-        if capacity == 0 {
-            self.dropped += 1;
-            return;
-        }
-        let start = self.head * self.muscles;
-        self.now[self.head] = now;
-        self.commands[start..start + self.muscles].copy_from_slice(commands);
-        if self.len == capacity {
-            self.dropped += 1;
-        } else {
-            self.len += 1;
-        }
-        self.head = (self.head + 1) % capacity;
-    }
-
-    fn iter(&self) -> TraceIter<'_> {
-        TraceIter {
-            trace: self,
-            index: 0,
-        }
-    }
-
-    fn get(&self, index: usize) -> TickRef<'_> {
-        let capacity = self.capacity();
-        let oldest = (self.head + capacity - self.len) % capacity;
-        let physical = (oldest + index) % capacity;
-        let start = physical * self.muscles;
-        TickRef {
-            now: self.now[physical],
-            commands: &self.commands[start..start + self.muscles],
-        }
-    }
-}
-
-/// The recorded ticks, oldest first.
-pub struct TraceIter<'t> {
-    trace: &'t Trace,
-    index: usize,
-}
-
-impl<'t> Iterator for TraceIter<'t> {
-    type Item = TickRef<'t>;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        if self.index >= self.trace.len {
-            return None;
-        }
-        let tick = self.trace.get(self.index);
-        self.index += 1;
-        Some(tick)
-    }
-
-    fn size_hint(&self) -> (usize, Option<usize>) {
-        let remaining = self.trace.len - self.index;
-        (remaining, Some(remaining))
-    }
-}
-
-impl ExactSizeIterator for TraceIter<'_> {}

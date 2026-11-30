@@ -19,12 +19,15 @@
 pub mod backend;
 pub mod dummy;
 pub mod host;
+mod id;
 pub mod io;
+pub mod scheduler;
 
 pub use backend::{Backend, BackendError, Shape, Snapshot};
 pub use cyberspine_core::exec::{Coroutine, Fault, InstanceId};
 pub use dummy::{Call, DummyBackend};
 pub use host::{
-    DEFAULT_TRACE_CAPACITY, DecideError, FaultRecord, Host, Interrupt, LoadError, Permissive,
-    Resolution, RigPolicy, Ruling, Session, ShapeOnly, Strict, TickRef, TraceIter, Verdict,
+    DecideError, Host, Interrupt, LoadError, Permissive, Resolution, RigPolicy, Ruling, Session,
+    ShapeOnly, Strict, Verdict,
 };
+pub use scheduler::{DEFAULT_TRACE_CAPACITY, FaultRecord, Parked, Scheduler, TickRef, TraceIter};
