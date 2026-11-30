@@ -4,7 +4,7 @@ use clap::{CommandFactory, Parser, error::ErrorKind};
 use cyberspine_arbiter::{ArbiterSpec, SpecError as ArbiterSpecError};
 use cyberspine_backend::{BackendSpec, SpecError as BackendSpecError};
 
-use crate::run::{OnInterrupt, Options, RunMode, Stop};
+use crate::options::{OnInterrupt, Options, RunMode, Stop};
 
 /// `cyinevm`: run one or more `.csp` images against a body.
 #[derive(Debug, Clone, Parser)]

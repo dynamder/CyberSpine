@@ -9,11 +9,15 @@
 //! around it.
 
 pub mod cli;
+mod error;
 pub mod linked;
-pub mod run;
+mod options;
+mod run;
 mod trace;
 
 pub use cli::{Args, ReportFormat};
 pub use cyberspine_core::binfmt::load::VerifiedImage;
+pub use error::Error;
 pub use linked::{LinkedBody, Notice, Official};
-pub use run::{Error, Feature, OnInterrupt, Options, RunMode, Stop, run_external, run_linked};
+pub use options::{Feature, OnInterrupt, Options, RunMode, Stop};
+pub use run::{run_external, run_linked};
