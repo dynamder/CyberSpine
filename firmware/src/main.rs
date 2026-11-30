@@ -28,8 +28,9 @@ fn muscle_name(text: &str) -> Name {
     Name::new(text).expect("the firmware's hand-built images use literal names")
 }
 
-const CHECKS: [(&str, fn()); 6] = [
+const CHECKS: [(&str, fn()); 7] = [
     ("loader", check_loader),
+    ("allocator", check_alloc),
     ("arithmetic", check_arithmetic),
     ("control", check_control),
     ("commands", check_commands),
@@ -114,6 +115,18 @@ fn check_loader() {
     assert!(!image.code().is_empty());
 }
 
+fn check_alloc() {
+    let layout = core::alloc::Layout::from_size_align(64, 64).expect("a legal layout");
+    let ptr = unsafe { alloc::alloc::alloc(layout) };
+    assert!(!ptr.is_null(), "the arena has room for 64 bytes");
+    assert_eq!(
+        ptr as usize % layout.align(),
+        0,
+        "the bump allocator must honour alignments above 16"
+    );
+    unsafe { alloc::alloc::dealloc(ptr, layout) };
+}
+
 fn check_arithmetic() {
     let image = Image::new(vec![
         fmovi(1, 1.5),
@@ -152,8 +165,11 @@ fn check_arithmetic() {
         0x3F7F_FFFF,
         "FFRAC clamps to next_down(1.0)"
     );
-    let sine = regs.get_f(reg(9));
-    assert!(sine > -1.0 && sine < 1.0);
+    assert_eq!(
+        regs.get_f(reg(9)).to_bits(),
+        0x3F7F_5BD5,
+        "sin(1.5) must be bit-exact on every target"
+    );
 }
 
 fn check_control() {
