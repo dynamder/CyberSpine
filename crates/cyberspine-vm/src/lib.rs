@@ -6,8 +6,8 @@
 //! answers.
 //!
 //! [`Vm`] is the only public way to load or stop an instance. A [`Scheduler`]
-//! only schedules coroutines that already exist; [`Arbitration`](crate::vm::Vm)
-//! turns arbiter rulings into effects the VM applies.
+//! only schedules coroutines that already exist; the VM turns arbiter rulings
+//! into effects and applies them.
 
 pub mod actions;
 pub mod backend;

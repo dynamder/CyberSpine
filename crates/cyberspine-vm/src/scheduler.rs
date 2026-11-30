@@ -108,7 +108,7 @@ impl Scheduler {
     }
 
     /// Run every coroutine that is due and report the ones that parked.
-    pub fn resume(&mut self, sensors: &SensorsView<'_>) -> Vec<Parked> {
+    pub(crate) fn resume(&mut self, sensors: &SensorsView<'_>) -> Vec<Parked> {
         let now = self.now;
         let dt = self.dt;
         let mut parked = Vec::new();
@@ -137,7 +137,7 @@ impl Scheduler {
 
     /// Build this tick's command vector in place: `None` for every muscle no
     /// coroutine published, and nothing allocated.
-    pub fn merge(&mut self) -> &[Option<f32>] {
+    pub(crate) fn merge(&mut self) -> &[Option<f32>] {
         self.merged.fill(None);
 
         for &index in &self.merge_order {

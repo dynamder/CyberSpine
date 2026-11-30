@@ -255,7 +255,7 @@ pub struct InterruptEvent {
     pub reason: Box<str>,            // 渲染文本
     pub action: Box<str>,            // 被打断实例当前动作
     pub instances: Vec<InstanceView>,
-    pub operations: Vec<Box<str>>,      // 可 Load 的引用（提示，不是白名单）
+    pub actions: Vec<Box<str>>,         // 可 Load 的引用（提示，不是白名单）
     pub image_hash: [u8; 32],
 }
 
@@ -338,7 +338,7 @@ pub trait Arbiter {
 
 一次交换是一帧 `Tick { seq, now, events }` 换一帧 `Rulings { decisions, failure }`（`failure` 是
 `{ code, message, help }`）；握手是
-`Hello` / `Welcome { version, build_id }`。`seq` 让 ABI 难逃的"缓冲不够、重发一次"变成幂等：
+`Hello` / `Welcome { version, build_id }`；`version` 当前是 2，payload 用 `ticket` / `operations` / `completion`。`seq` 让 ABI 难逃的"缓冲不够、重发一次"变成幂等：
 服务端缓存上一轮的回复，重发同一个 `seq` 不再投递事件。**去重游标属于连接**——宿主的 `seq`
 每连一次从 0 开始，服务端为每个连接维护自己的游标，所以重连后的第一个 `seq` 是请求，不是
 上一轮的重发。`source` / `note` / 动作引用各有 `MAX_TEXT_LEN`（4 KiB）上限，超限的一律按
@@ -369,7 +369,7 @@ RPC 服务端每个连接一个任务：静默的连接不占住服务，宿主�
 - 动作集合不固定：`--actions <DIR>` 指向一个目录，`ActionResolver::actions()` 列出它；AI 可以
   在运行期往目录里写新动作，下一次中断的快照就会看到它。
 - 事件携带三样东西：`instance`（提问者，供 `Silence` / `Restore` 引用）、`instances`（此刻在跑的
-  实例，供 `Stop` / `Silence` / `Restore` 引用）和 `operations`（可以 `Load` 的引用）。都是**中断瞬间的
+  实例，供 `Stop` / `Silence` / `Restore` 引用）和 `actions`（可以 `Load` 的引用）。都是**中断瞬间的
   快照**，不做目录握手、不做 epoch 同步。
 - 动作引用是**不透明字符串**，由宿主的 `ActionResolver` 解释：
 

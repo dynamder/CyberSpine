@@ -3,7 +3,7 @@
 状态：v1
 依赖：[`isa.md`](isa.md) §13（rig、装配期绑定、指纹）、[`binfmt.md`](binfmt.md) §4（头段字段）、[`asm.md`](asm.md) §3.2（`.rig`）
 
-> **实现状态（2026-11）**：全部落地。`cyberspine-rig`（类型 + 指纹）、`cyberspine-manifest`（JSON 解析）、汇编器按 manifest 生成表并把指纹写进头段、`cyinea --rig`、宿主的 `Backend::fingerprint()` + `Backend::shape()` 与加载期比对（未绑定镜像由宿主的 `Host::permissive()` 决定）。本文件描述的就是现状。
+> **实现状态（2026-11）**：全部落地。`cyberspine-rig`（类型 + 指纹）、`cyberspine-manifest`（JSON 解析）、汇编器按 manifest 生成表并把指纹写进头段、`cyinea --rig`、宿主的 `Backend::fingerprint()` + `Backend::shape()` 与加载期比对（未绑定镜像由 `Vm<_, Permissive>` 决定）。本文件描述的就是现状。
 
 ---
 
@@ -88,7 +88,7 @@ le32(count) || (le32(len) || sensor_i_name)*
   常量——所以"从设备读回 32 字节然后贴上这个类型"这件事写不出来。全零摘要的概率是 2⁻²⁵⁶，
   构造处有一条 `debug_assert` 记着这件事。
 - 未绑定镜像（头段指纹全 0，即装配时没有 rig）**默认拒绝**；放行是**宿主类型的属性**，
-  不是后端字段：`Host<B, Strict>` 拒，`Host<B, Permissive>` 收（`Host::new(b).permissive()`，
+  不是后端字段：`Vm<B, Strict>` 拒，`Vm<B, Permissive>` 收（构造时的 `P` 决定，
   单向，没有反向方法）。`Permissive` 只放行"没有指纹"：**已绑定**的镜像照旧走 `Strict` 比对，
   所以它不会让一个为别的 body 装配的镜像跑起来。只有测试、固件这类不经过宿主的路径需要它。
 - `ShapeOnly` 是第三种，只给**没有身份可报**的 body（官方 dummy）：它不比对指纹，shape 仍然比对。
