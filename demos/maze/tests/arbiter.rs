@@ -1,9 +1,9 @@
 //! The default demo: an unsigned junction, a no-progress interrupt, a back-off,
 //! then a left/right image chosen by the arbiter.
 
-use cyberspine_arbiter::{Action, Verdict};
+use cyberspine_arbiter::{Completion, Operation};
 use cyberspine_demo_maze::{MAX_TICKS, Session};
-use cyberspine_host::Report;
+use cyberspine_vm::Report;
 
 fn run(mut session: Session) -> Session {
     while session.running() && session.ticks() < MAX_TICKS {
@@ -22,7 +22,7 @@ fn the_default_demo_backs_off_then_turns_at_the_unsigned_junction() {
     let interrupts: Vec<_> = reports
         .iter()
         .filter_map(|report| match report {
-            Report::Interrupt { event, reason, .. } => Some((*event, reason.clone())),
+            Report::Interrupt { ticket, reason, .. } => Some((*ticket, reason.clone())),
             _ => None,
         })
         .collect();
@@ -38,7 +38,9 @@ fn the_default_demo_backs_off_then_turns_at_the_unsigned_junction() {
     let rounds: Vec<_> = reports
         .iter()
         .filter_map(|report| match report {
-            Report::Round { actions, note, .. } => Some((actions.clone(), note.clone())),
+            Report::Round {
+                operations, note, ..
+            } => Some((operations.clone(), note.clone())),
             _ => None,
         })
         .collect();
@@ -46,7 +48,7 @@ fn the_default_demo_backs_off_then_turns_at_the_unsigned_junction() {
     assert!(
         matches!(
             rounds[0].0.as_slice(),
-            [Action::Silence { .. }, Action::Load { action }] if action.as_ref() == "reverse.csa"
+            [Operation::Silence { .. }, Operation::Load { action }] if action.as_ref() == "reverse.csa"
         ),
         "{:?}",
         rounds[0].0
@@ -57,18 +59,18 @@ fn the_default_demo_backs_off_then_turns_at_the_unsigned_junction() {
         .iter()
         .filter_map(|report| match report {
             Report::Finished {
-                actions,
-                verdict,
+                operations,
+                completion,
                 note,
                 ..
-            } => Some((actions.clone(), *verdict, note.clone())),
+            } => Some((operations.clone(), *completion, note.clone())),
             _ => None,
         })
         .collect();
     assert_eq!(finished.len(), 1, "{reports:#?}");
-    assert_eq!(finished[0].1, Verdict::Stop);
+    assert_eq!(finished[0].1, Completion::Finished);
     assert!(finished[0].0.iter().any(
-        |action| matches!(action, Action::Load { action } if action.as_ref() == "maze_left.csa")
+        |action| matches!(action, Operation::Load { action } if action.as_ref() == "maze_left.csa")
     ));
     assert!(
         finished[0].2.contains("turning left"),

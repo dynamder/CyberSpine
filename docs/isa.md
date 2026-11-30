@@ -693,8 +693,9 @@ fuel 是**按实例每次恢复计量的指令预算**。
 VM 是一个**纯执行器**：它不持有身份、层、顺序或任何调度信息。一个 `.csp` 装载后就是一个实例，其状态是：
 
 ```rust
-struct Instance {
-    pc: usize,                     // 指令下标；程序按调用传入，不是字段
+struct Coroutine {
+    image: VerifiedImage,          // 静态校验过的镜像
+    pc: usize,                     // 指令下标
     regs_f: [f32; 64],
     regs_i: [i32; 64],
     vars:  Vars,
@@ -736,14 +737,14 @@ struct Instance {
 ### 8.4 宿主每 tick 流程
 
 ```rust
-fn tick(instances: &mut [Instance], sensors: &Sensors, backend: &mut dyn Backend, now: &mut u64) {
+fn tick(coroutines: &mut [Coroutine], sensors: &SensorsView, backend: &mut dyn Backend, now: &mut u64) {
     let dt = 1.0 / f32::from(hz);        // hz 来自头段，装载时校验所有实例一致
 
     // 1. 采样 sensor，整 tick 冻结（G7）。第一个 tick 也采样
     let snapshot = sample(sensors);
 
     // 2. 按装载顺序恢复到期的实例
-    for inst in instances.iter_mut() {
+    for inst in coroutines.iter_mut() {
         if inst.status == Status::Interrupted { continue; }   // 等宿主裁决
         if inst.wake_at <= *now {
             resume(inst, &prog, &snapshot, *now);  // 推进到挂起 / HALT / fault / fuel 耗尽
@@ -754,7 +755,7 @@ fn tick(instances: &mut [Instance], sensors: &Sensors, backend: &mut dyn Backend
 
     // 3. 合并：每个肌肉取 (layer, 装载序) 最大者，无实例发布则 None
     let mut merged: Vec<Option<f32>> = vec![None; muscle_count];
-    for (idx, inst) in instances.iter().enumerate() {
+    for (idx, inst) in coroutines.iter().enumerate() {
         if inst.status == Status::Faulted { continue; }     // G12
         for m in 0..muscle_count {
             if inst.published_mask.test(m) {

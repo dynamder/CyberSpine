@@ -16,10 +16,11 @@ use cyberspine_backend::wire::{self, Failure, Hello, Kind, Sample, SampleReply};
 use cyberspine_frame as frame;
 use cyberspine_rig::BoundFingerprint;
 use cyberspine_testkit as testkit;
-use cyberspine_vm::{Backend, BackendError, Host, Shape, Snapshot};
+use cyberspine_vm::{Backend, BackendError, Shape, Snapshot, Strict, Vm, VmConfig};
 
 /// Four ticks of a program that publishes both muscles every tick.
-fn trace<B: Backend>(host: Host<B>) -> Vec<Vec<Option<f32>>> {
+fn trace<B: Backend>(body: B) -> Vec<Vec<Option<f32>>> {
+    let rig = body::rig();
     let image = testkit::verified(testkit::action(
         vec![
             testkit::sense(1, 2),
@@ -30,10 +31,12 @@ fn trace<B: Backend>(host: Host<B>) -> Vec<Vec<Option<f32>>> {
             testkit::yield_(),
             testkit::jump(-7),
         ],
-        &body::rig(),
+        &rig,
     ));
 
-    let (mut session, _) = host.load(image).expect("the image fits the body");
+    let (mut session, _) = Vm::<_, Strict>::start(body, image, Box::default(), VmConfig::default())
+        .map_err(|(_, error)| error)
+        .expect("the image fits the body");
     session.set_tracing(true);
     for _ in 0..4 {
         session.tick().expect("the body answers");
@@ -55,8 +58,8 @@ fn a_remote_body_produces_the_same_trace_as_the_linked_body() {
     assert_eq!(remote.build_id(), "test");
 
     assert_eq!(
-        trace(Host::new(remote)),
-        trace(Host::new(body::Fixture::new())),
+        trace(remote),
+        trace(body::Fixture::new()),
         "one body, two packagings, one trace"
     );
 }
@@ -94,10 +97,7 @@ fn a_silent_connection_does_not_block_a_real_host() {
 
     let remote = rpc::connect_with_timeout(&address.to_string(), std::time::Duration::from_secs(2))
         .expect("the body answers while another connection is silent");
-    assert_eq!(
-        trace(Host::new(remote)),
-        trace(Host::new(body::Fixture::new()))
-    );
+    assert_eq!(trace(remote), trace(body::Fixture::new()));
 
     drop(silent);
 }

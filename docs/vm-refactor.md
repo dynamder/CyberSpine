@@ -1,10 +1,10 @@
 # VM 执行层重构设计
 
-状态：设计稿（2026-11），未实现。
+状态：已实现（2026-12）。本文归档；语义已并入 `exec.md` / `interrupt.md` / `runtime.md`。
 范围：`cyberspine-exec`、`cyberspine-vm`、原 `cyberspine-host`、`cyberspine-runtime` 的驱动边界，以及 arbiter 协议。
 非目标：`.csa` 语法、`.csp` 布局、rig 指纹、CLI 参数、诊断渲染；`cyberspine-core` facade 与测试归位。
 
-> 本文是非规范性设计稿。实现完成后，语义并入 `exec.md`、`interrupt.md`、`runtime.md`、`backend.md`；本文归档或删除。
+> 本文记录重构时的目标与阶段，现已实现。当前规范以 `exec.md`、`interrupt.md`、`runtime.md` 为准。
 
 ---
 

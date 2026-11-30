@@ -7,11 +7,11 @@
 //!
 //! # Two orthogonal axes
 //!
-//! A ruling does two independent things. [`Action`]s shape the world around the
-//! interrupt — load an instance, unload one, silence one. [`Completion`] says
-//! whether the ticket's fate is decided. `Switch` is not a third verdict: it is
-//! [`Action::Load`] followed by [`Verdict::Stop`], which is what it always was
-//! (`docs/interrupt.md` §7.1).
+//! A ruling does two independent things. [`Operation`]s shape the world around
+//! the interrupt — load an instance, stop one, silence one. [`Completion`] says
+//! whether the ticket's fate is decided. `Switch` is not a third completion: it
+//! is [`Operation::Load`] followed by [`Operation::Stop`], which is what it
+//! always was (`docs/interrupt.md` §7.1).
 //!
 //! The host owns the ticket and the instance state. An arbiter only sees the
 //! borrowed view in [`InterruptEvent`] and answers with [`Ruling`]s, so it
@@ -50,12 +50,12 @@ pub use rpc::RpcArbiter;
 
 /// The host's name for one interrupt, stable for the life of the ticket.
 ///
-/// It is an arbiter's only way to refer to an event: a [`Decision`] echoes the id
-/// it was delivered, and the host rejects an id it never sent.
+/// It is an arbiter's only way to refer to an event: a [`Decision`] echoes the
+/// ticket it was delivered, and the host rejects one it never issued.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
-pub struct EventId(u64);
+pub struct TicketId(u64);
 
-impl EventId {
+impl TicketId {
     pub const fn new(seq: u64) -> Self {
         Self(seq)
     }
@@ -65,7 +65,7 @@ impl EventId {
     }
 }
 
-impl core::fmt::Display for EventId {
+impl core::fmt::Display for TicketId {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         write!(f, "{}", self.0)
     }
@@ -108,7 +108,7 @@ pub struct InstanceView {
 /// outside the session, and an arbiter that could hold one could replay it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InterruptEvent {
-    pub event: EventId,
+    pub ticket: TicketId,
     /// The instance that raised the interrupt. `Stop` addresses it implicitly;
     /// `Silence` and `Restore` may name it explicitly, like any other instance.
     pub instance: InstanceRef,
@@ -131,46 +131,34 @@ pub struct InterruptEvent {
 
 /// An atomic operation on the world around the interrupt.
 ///
-/// An action never decides the ticket's fate; that is [`Completion`]'s job.
-/// `Unload` of the interrupted instance is therefore not an action — it is
-/// [`Verdict::Stop`].
+/// An operation never decides the ticket's fate; that is [`Completion`]'s job.
+/// A completion is therefore not an operation — [`Completion::Finished`] settles
+/// the ticket, and its `Resume` effect releases the interrupted instance.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum Action {
+pub enum Operation {
     /// Resolve an action reference and load it as a new instance.
     Load { action: Box<str> },
-    /// Remove an instance.
-    Unload { instance: InstanceRef },
+    /// Remove an instance. Its commands stop merging, and the body holds the
+    /// last published vector (`docs/isa.md` §G10).
+    Stop { instance: InstanceRef },
     /// Stop merging the instance's commands. It stays alive and adjudicable;
     /// the body keeps the last command for every muscle it no longer claims.
     Silence { instance: InstanceRef },
-    /// Undo [`Action::Silence`].
+    /// Undo [`Operation::Silence`].
     Restore { instance: InstanceRef },
 }
 
-/// The fate of the interrupted instance. Exactly two atomic outcomes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Verdict {
-    /// Release the instance; it resumes after the `INTR`.
-    Continue,
-    /// Unload the instance. Its commands stop merging, and the body holds the
-    /// last published vector (`docs/isa.md` §G10).
-    Stop,
-}
-
-/// Whether a ruling is the last one for its event.
-///
-/// The marker sits on the ruling rather than in the verdict: the two verdicts
-/// stay atomic, and "this round did not decide" is not a third one.
+/// Whether a ruling is the last one for its ticket.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Completion {
     /// This round did not decide. The ticket stays live; the next round may
     /// still answer it.
     Unfinished,
-    /// The verdict is final; the ticket is consumed.
-    Finished(Verdict),
+    /// The ticket is consumed. The host releases the interrupted instance
+    /// unless the same ruling stopped it.
+    Finished,
 }
 
 /// One round's answer.
@@ -183,7 +171,7 @@ pub struct Ruling {
     pub note: Box<str>,
     /// Applied left to right, before the completion. Failures are reported and
     /// skipped; they never change whether the completion is applied.
-    pub actions: Vec<Action>,
+    pub operations: Vec<Operation>,
     pub completion: Completion,
 }
 
@@ -193,30 +181,30 @@ impl Ruling {
         Self {
             source: source.into(),
             note: note.into(),
-            actions: Vec::new(),
+            operations: Vec::new(),
             completion: Completion::Unfinished,
         }
     }
 
-    /// A round that applies `actions` and then settles the ticket.
-    pub fn finished(actions: Vec<Action>, verdict: Verdict) -> Self {
+    /// A round that applies `operations` and then settles the ticket.
+    pub fn finished(operations: Vec<Operation>) -> Self {
         Self {
             source: Box::default(),
             note: Box::default(),
-            actions,
-            completion: Completion::Finished(verdict),
+            operations,
+            completion: Completion::Finished,
         }
     }
 
     pub fn is_finished(&self) -> bool {
-        matches!(self.completion, Completion::Finished(_))
+        matches!(self.completion, Completion::Finished)
     }
 }
 
 /// One stream element: an event id and the round it answers.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Decision {
-    pub event: EventId,
+    pub ticket: TicketId,
     pub ruling: Ruling,
 }
 
@@ -235,7 +223,7 @@ pub struct Batch {
     /// fallback, the same way a `failure` settles everything still owed;
     /// without it a run waiting on a recording that never covered the interrupt
     /// waits forever.
-    pub abandoned: Vec<EventId>,
+    pub abandoned: Vec<TicketId>,
 }
 
 impl Batch {

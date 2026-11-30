@@ -20,7 +20,7 @@
 //! peer that will never answer.
 
 use crate::wire::{self, Kind, Rulings, Tick, Welcome};
-use crate::{Arbiter, ArbiterError, Batch, Decision, InterruptEvent, Ruling, Verdict};
+use crate::{Arbiter, ArbiterError, Batch, Decision, InterruptEvent, Operation, Ruling};
 
 /// One request frame in, one reply frame out.
 ///
@@ -127,8 +127,10 @@ impl<T: Transport> Arbiter for RemoteArbiter<T> {
     fn deliver(&mut self, event: InterruptEvent) {
         if self.terminal.is_some() {
             self.doomed.push(Decision {
-                event: event.event,
-                ruling: Ruling::finished(Vec::new(), Verdict::Stop),
+                ticket: event.ticket,
+                ruling: Ruling::finished(vec![Operation::Stop {
+                    instance: event.instance,
+                }]),
             });
             return;
         }

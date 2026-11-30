@@ -13,7 +13,7 @@
 同样有 linked / dylib / rpc 三种打包。
 
 裁决是**流**而不是单次回答：一条中断可以被裁决多次（`Unfinished`），直到某一次给出原子的
-`Continue` / `Stop`（`Finished`）。完成性是裁决外面的一个独立标记；世界的变化由 `Action`
+`Continue` / `Stop`（`Finished`）。完成性是裁决外面的一个独立标记；世界的变化由 `Operation`
 原子操作承载。`Switch` 不是第三种裁决，它是 `Load` + `Stop` 的组合。
 
 一个可运行的例子是 [`demos/maze`](../demos/maze) 的默认运行：一条中断、两轮裁决、一次
@@ -21,8 +21,8 @@
 
 | 部分 | 内容 | 状态 |
 |---|---|---|
-| **S1** | `INTR`、原因模板与插值、镜像 reason 表、`Session` 的 take/unload/parked、`cyinevm` 多镜像与内置策略 | 已实现 |
-| **S2** | `Ruling` / `Completion` / `Action`、裁决流、`cyberspine-arbiter`、linked 打包、`--interrupt` / `--actions` | 已实现 |
+| **S1** | `INTR`、原因模板与插值、镜像 reason 表、`Vm` 的 take/unload/parked、`cyinevm` 多镜像与内置策略 | 已实现 |
+| **S2** | `Ruling` / `Completion` / `Operation`、裁决流、`cyberspine-arbiter`、linked 打包、`--interrupt` / `--actions` | 已实现 |
 | **S2+** | dylib 打包、`Switch` 与动态动作解析、`Silence` / `Restore` | 已实现 |
 | **S3** | RPC 仲裁器、非阻塞工作线程、`--decisions` / `--replay` | 已实现 |
 | **示例** | `demos/maze` 的默认 `handover`：撞墙探测、`reverse.csa`、`maze_left/right` | 已实现 |
@@ -56,8 +56,8 @@ INTR reason ──▶ Interrupted ──▶ 票据 + 在途表 ──▶ 仲裁�
 ```
 
 - VM 只负责**挂起、交出票据、校验票据仍有效**；
-- `Session` 负责**渲染原因、排队票据、应用裁决**；
-- 宿主只维护**在途票据表**，把仲裁器回来的裁决逐条应用：先 `actions`，再 `completion`；
+- `Vm` 负责**渲染原因、排队票据、应用裁决**；
+- 宿主只维护**在途票据表**，把仲裁器回来的裁决逐条应用：先 `operations`，再 `completion`；
 - 仲裁器只看到事件、只回 `Ruling`，读改不到实例状态。
 
 "多次裁决"是裁决流变长，不是宿主多了一个状态机：宿主从头到尾只知道"这条事件终结了没有"。
@@ -94,7 +94,7 @@ Suspended ──INTR──▶ Interrupted ──resume_interrupted(reason)──
 ### 3.3 不变量
 
 - 裁决可以是多轮的，但**轮次不进入 VM**：`Unfinished` 本身不改变实例状态，一轮裁决对世界
-  的影响全部由该轮的 `Action` 表达，而不是隐含在"这是第几轮"里。
+  的影响全部由该轮的 `Operation` 表达，而不是隐含在"这是第几轮"里。
 
 `resume` 仍是纯函数。中断只增加了**恢复序列的一个外部输入**：裁决序列。给定相同的
 实例状态、sensor 快照、`now`、fuel 与裁决序列，激发流逐位可复现。
@@ -134,7 +134,7 @@ INTR "obstacle: x={f3:.2} speed={f5:.2} state={vi:state} {{v2}}"
 
 ### 4.4 渲染
 
-- **在宿主**，于 `Session` 观察到 `Step::Interrupted` 的瞬间完成。此时实例已冻结，所以取到的
+- **在宿主**，于 `Vm` 观察到 `Step::Interrupted` 的瞬间完成。此时实例已冻结，所以取到的
   就是中断点的值。
 - f32 用最短往返 `Display`，`.K` 用定点；i32 十进制；越界变量渲染为 `<missing>`，绝不 panic。
 - 事件同时携带：
@@ -161,61 +161,62 @@ INTR "obstacle: x={f3:.2} speed={f5:.2} state={vi:state} {{v2}}"
 ### 6.1 票据与队列（S1，已实现）
 
 ```rust
-pub struct Interrupt {
+// Scheduler：只报告“谁 park 了”
+pub struct Parked {
     pub instance: InstanceId,
-    pub pc: usize,          // INTR 本身；恢复点是 pc + 1
+    pub reason: u32,
+    pub pc: usize,
     pub tick: u64,
-    pub format: Box<str>,   // 模板原文
-    pub reason: Box<str>,   // 渲染结果
-    reason_id: u32,         // 私有
-    seq: u64,               // 私有
 }
 
-impl Session {
-    pub fn take_interrupts(&mut self) -> Vec<Interrupt>;
-    pub fn unload(&mut self, id: InstanceId) -> bool;
-    pub fn parked(&self) -> Vec<InstanceId>;
-}
+// Arbitration：把 Parked 变成 ticket，再把裁决变成 Effect
+pub(crate) fn poll(
+    &mut self,
+    parked: Vec<Parked>,
+    scheduler: &Scheduler,
+    available_actions: &[Box<str>],
+    now: u64,
+) -> Poll;   // Poll { effects, reports, decisions }
+
+// Vm：唯一应用效果的层
+pub fn tick(&mut self) -> Result<Vec<Report>, VmError>;
 ```
 
-- **票据（token）语义**：`Interrupt` 无法在 `Session` 之外构造（`seq` 私有，只有 `Session` 产出）。
-  `resolve`（6.2）校验 `pending_seq`，同一张票只能用一次；旧票据返回 `Stale`。
-- `take_interrupts` 只清投递队列，**不清挂起状态**：没收到的票据不会让实例提前恢复。
-- `Continue` 清 `Interrupted`，下一 tick 从 `INTR` 之后继续；`Stop` 卸载，状态丢弃，身体按最后
-  命令保持（G10）。
-- `unload` 对运行中、挂起中、已结束的实例都可用，是"停止并换动作"的底层操作。
-- `parked` 用于宿主在仲裁器失效时 fail-closed。
+- **票据（token）语义**：`TicketId` 由 `Arbitration` 分配，`Decision` 必须原样回传。票据表在
+  VM 的 `Arbitration` 里，不在 `Scheduler` 里；因此票比实例活得久。
+- 新 ticket 在 `poll` 里生成，同一 tick 交给仲裁器；`take(now)` 之后才可能收到裁决。
+- `Finished` 结算票；若同一轮没有 `Stop(interrupted)` 且实例仍 park，VM 追加 `Effect::Resume`。
+  `Unfinished` 只追加 trail，不碰 Scheduler。
+- `Stop` 是独立操作：任意轮都可出现，移除实例、**不清票**。所以 `Stop(interrupted) + Unfinished`
+  合法，后续 `Load` / `Stop` / `Finished` 照常。
+- `Silence` / `Restore` 只改 merge，不改 park 状态。
 
 ### 6.2 应用裁决（S2，已实现）
 
 ```rust
-pub enum Ruling {
-    Unfinished,
-    Finished(Verdict),      // 仍是原子的 Continue | Stop
-}
+// Scheduler：只回答 park / resume
+pub(crate) fn is_parked(&self, instance: InstanceId, reason: u32) -> bool;
+pub(crate) fn resume_parked(&mut self, instance: InstanceId, reason: u32)
+    -> Result<(), InterruptError>;
 
-pub enum Resolution {
-    Parked(Interrupt),      // 未完成：票据原样交回，实例仍挂起
-    Settled,                // 已完成：票据作废
-}
-
-impl Session {
-    pub fn resolve(&mut self, ticket: Interrupt, ruling: Ruling)
-        -> Result<Resolution, DecideError>;
+// Arbitration：只产出效果
+enum Effect {
+    Load { ticket, action },
+    Stop { ticket, instance },
+    Silence { ticket, instance },
+    Restore { ticket, instance },
+    Resume { ticket, instance, reason },
 }
 ```
 
 - **未完成不是新的实例状态**：实例仍是 `Interrupted`，`Unfinished` 不写任何 VM 字段。
-- `Unfinished` 只校验、不改状态：实例在本 session 且 `pending_seq == seq`，然后把票据原样交回。
-  `seq` 是唯一身份——`pending_seq` 与 `Interrupted` 是同一处设置、同一处清除的，所以
-  "seq 对但状态不对"在外部不可达，代码里只有 `debug_assert`。
-- 校验的意义是让宿主**下一轮就发现**实例已被 `unload`（`UnknownInstance`），清掉在途表项，
-  而不是等到终局才知道。
-- 票据一次性不变：只有 `Finished` 清 `pending_seq`（`Continue`）或卸载实例（`Stop`）；
-  终局之后旧票仍返回 `Stale`。
-- 不需要 `NotParked` 错误：原因同上，那个状态不可达。
+- `Resume` 不是仲裁器的 `Operation`，而是 `Finished` 的完成效果：同一轮出现
+  `Operation::Stop { instance: interrupted }` 时不再追加。
+- `Stop` 不结算票：票在 `Arbitration::pending` 里继续参与后续轮次；`Finished` 只移除票。
+- `Resume` / `Silence` / `Restore` 指向已不存在的实例时报告 `Report::Carry` / `Report::Action`，
+  不破坏票表。
 
-实现：[`crates/cyberspine-vm/src/host.rs`](../crates/cyberspine-vm/src/host.rs)。
+实现：[`crates/cyberspine-vm/src/vm.rs`](../crates/cyberspine-vm/src/vm.rs)。
 
 ---
 
@@ -227,12 +228,12 @@ impl Session {
 
 ```
 deliver(event) ──▶ arbiter
-                      ├─ { actions, completion: Unfinished }   第 1 轮
-                      ├─ { actions, completion: Unfinished }   第 2 轮
-                      └─ { actions, completion: Finished(v) }   终局
+                      ├─ { operations, completion: Unfinished }   第 1 轮
+                      ├─ { operations, completion: Unfinished }   第 2 轮
+                      └─ { operations, completion: Finished }     终局
 ```
 
-每一轮由两个正交的部分组成：`actions` **塑形世界**（`Load` / `Unload` / `Silence` / `Restore`），
+每一轮由两个正交的部分组成：`operations` **塑形世界**（`Load` / `Stop` / `Silence` / `Restore`），
 `completion` 说明**票据的命有没有定**。链、按 reason 分流、超时、升级全部是仲裁器内部策略；
 宿主不参与，也不知道有几轮——它只维护在途票据表，把回来的裁决逐条应用。
 
@@ -246,7 +247,7 @@ pub struct InstanceView {
 }
 
 pub struct InterruptEvent {
-    pub event: EventId,              // = Interrupt::seq()
+    pub ticket: TicketId,            // 这轮裁决回传的票据
     pub instance: InstanceRef,       // 提出中断的实例
     pub pc: usize,
     pub tick: u64,
@@ -254,32 +255,30 @@ pub struct InterruptEvent {
     pub reason: Box<str>,            // 渲染文本
     pub action: Box<str>,            // 被打断实例当前动作
     pub instances: Vec<InstanceView>,
-    pub actions: Vec<Box<str>>,      // 可 Load 的引用（提示，不是白名单）
+    pub operations: Vec<Box<str>>,      // 可 Load 的引用（提示，不是白名单）
     pub image_hash: [u8; 32],
 }
 
-pub enum Action {
+pub enum Operation {
     Load { action: Box<str> },
-    Unload { instance: InstanceRef },
+    Stop { instance: InstanceRef },
     Silence { instance: InstanceRef },
     Restore { instance: InstanceRef },
 }
 
-pub enum Verdict { Continue, Stop }  // 只有两个原子结局
-
 pub enum Completion {
     Unfinished,
-    Finished(Verdict),
+    Finished,
 }
 
 pub struct Ruling {
     pub source: Box<str>,            // 观测用，不进重放
     pub note: Box<str>,              // 观测用，不进重放
-    pub actions: Vec<Action>,        // 塑形世界，进重放
+    pub operations: Vec<Operation>,  // 塑形世界，进重放
     pub completion: Completion,      // 终结标记
 }
 
-pub struct Decision { pub event: EventId, pub ruling: Ruling }
+pub struct Decision { pub ticket: TicketId, pub ruling: Ruling }
 pub struct Batch { pub decisions: Vec<Decision>, pub failure: Option<ArbiterError> }
 // ArbiterError 携带 Cause { code, message, help }：失败也有稳定码，见 diagnostics.md
 
@@ -293,17 +292,14 @@ pub trait Arbiter {
 通过安装时的第二个句柄取走——回放与录制不一致就是它的第一个用户。裁决是每个仲裁器都要
 做的，通知不是，所以两者不共用一个 trait。见 [`diagnostics.md`](diagnostics.md) §8。
 
-`InterruptEvent` 带 `EventId` 而不是 `Interrupt`：票据的 `reason_id` / `seq` 是私有字段，
-本来就序列化不了；而且这样仲裁器在类型上**不可能持有或伪造票据**。
+`InterruptEvent` 带 `TicketId` 而不是内部 `Pending`：仲裁器在类型上**不可能持有或伪造票据**，只能回传收到的那一张。
 
 `instance` 是提出中断的实例，不是票据：仲裁器可以拿它做 `Silence` / `Restore`，`Stop` 也隐式
 指向它。没有这个字段时，仲裁器只能拿 `action` 名去 `instances` 里猜提问者，两个实例跑同一动作
 就不成立。
 
-> 命名说明：`Session::resolve` 收的是 `cyberspine-vm::Ruling`（一个只有 `Unfinished` /
-> `Finished(Verdict)` 的两态枚举）；`cyberspine-arbiter::Ruling` 是同名结构体，多了
-> `source` / `note` / `actions`。VM 那一层不认识动作，宿主把 `Completion` 翻译成
-> `vm::Ruling`，把 `actions` 自己执行掉——这正是"VM 不知道动作"的落点。
+> 命名说明：`Operation` 是裁决里的世界操作；`Operation` 这个名字留给 CSA 动作
+> （`.csa` / `.csp` 文件）。`Completion::Finished` 不是第三种 verdict，它就是"票结算了"。
 
 ### 7.3 契约
 
@@ -313,10 +309,11 @@ pub trait Arbiter {
 3. 实现可以延迟决定；`take` 返回空是正常状态——**静默不等于未完成**。
 4. `take(now)` 每个 tick 被调用一次。`now` 是宿主时钟：异步仲裁器用它实现超时，重放用它
    按 tick 释放每一轮。
-5. 内部失败（断连、超时）时，实现为自己的每个未决事件合成 `Finished(Stop)`，并通过
-   `failure` 报告一次；宿主对仍未终结的事件再兜底一次。
-6. 回复引用未知 `event`（伪造或重放）：丢弃并报告。已被 `unload` 的实例仍会收到决定，
-   `resolve` 以 `UnknownInstance` / `Stale` 拒绝——票据的一次性由 `seq` 保证。
+5. 内部失败（断连、超时）时，实现为自己的每个未决事件合成 `Finished` +
+   `Operation::Stop { instance }`，并通过 `failure` 报告一次；VM 对仍未终结的事件再按
+   `Fallback` 兜底一次。
+6. 回复引用未知 `ticket`：丢弃并报告 `Report::Unknown`。已被 `Stop` 的实例仍会收到决定，
+   VM 报告 `Report::Action` / `Report::Carry`，票照常结算——票不依赖实例存在。
 7. **宿主不设超时、不做链尾兜底**：那是仲裁器的策略。宿主的唯一兜底是 `failure`。
 
 ### 7.4 为什么非阻塞
@@ -352,27 +349,27 @@ RPC 服务端每个连接一个任务：静默的连接不占住服务，宿主�
 
 ### 7.6 失败策略
 
-- `failure`：宿主为所有在途事件合成一份**配置的默认裁决**（`--on-interrupt`，默认 `Stop`），
-  session 不终止；但整场运行不再可信（之后每个 `INTR` 都被迫走默认裁决），所以
+- `failure`：VM 为所有在途票按 `Fallback`（`--on-interrupt`，默认 `Stop`）结清，
+  VM 不终止；但整场运行不再可信（之后每个 `INTR` 都被迫走兜底），所以
   `cyinevm` 以 **exit 5** 结束（`runtime.md` §1 的环境失败）。
 - 动作装载失败：报错并跳过该动作，`completion` 照常执行；`Load` + `Stop` 的 `Switch` 因此
-  fail-closed 成"没有新动作、旧实例已卸载"。
+  fail-closed 成"没有新动作、旧实例已停止"。
 - 仲裁器与 backend 同级可信；它只能回 `Ruling`，读改不到实例状态。
 
 ---
 
 ## 8. 动作空间与 `Switch`（S2+，已实现）
 
-- `Switch` 不是第三种裁决：它是 `actions: [Load { action }]` + `completion: Finished(Stop)`。
-  "先 load 后 unload"由"`actions` 在 `completion` 之前执行"保证，不靠约定。
-- `Action` 是原子集：每个操作只动一个对象，失败可跳过，宿主可重放，且都不决定票据的生死。
-- `Unload` 不得指向被裁决实例——那是 `Stop` 的职责；宿主拒绝这种动作并记 `Report::Action`，
-  该轮继续。`Silence` / `Restore` 可以，`event.instance`
-  就是被裁决实例的引用；它是非终局的"停身"：实例退出命令合并、保持存活、仍可裁决。
+- `Switch` 不是第三种裁决：它是 `operations: [Load { action }, Stop { instance }]` +
+  `completion: Finished`。"先 load 后 stop"由"`operations` 在 `completion` 之前执行"保证，不靠约定。
+- `Operation` 是原子集：每个操作只动一个对象，失败可跳过，宿主可重放，且都不决定票据的生死。
+- `Stop` 可以指向被裁决实例，也可以指向任何别的实例；被裁决实例的 `Resume` 由同一轮是否
+  出现 `Stop { instance: interrupted }` 决定。`Silence` / `Restore` 是非终局的"停身"：实例退出
+  命令合并、保持存活、仍可裁决。
 - 动作集合不固定：`--actions <DIR>` 指向一个目录，`ActionResolver::actions()` 列出它；AI 可以
   在运行期往目录里写新动作，下一次中断的快照就会看到它。
 - 事件携带三样东西：`instance`（提问者，供 `Silence` / `Restore` 引用）、`instances`（此刻在跑的
-  实例，供 `Unload` / `Silence` / `Restore` 引用）和 `actions`（可以 `Load` 的引用）。都是**中断瞬间的
+  实例，供 `Stop` / `Silence` / `Restore` 引用）和 `operations`（可以 `Load` 的引用）。都是**中断瞬间的
   快照**，不做目录握手、不做 epoch 同步。
 - 动作引用是**不透明字符串**，由宿主的 `ActionResolver` 解释：
 
@@ -385,9 +382,9 @@ pub trait ActionResolver {
 
 - CLI 的实现是"目录 + 文件名"：名字必须是单个路径分量（拒绝 `/`、`\`、`..`），再交给
   `read_image`。这是卫生规则，不是安全边界——仲裁器与 body 同级可信。
-- `Load` 由宿主执行：解析 → 读文件 + loader → `Session::load`。装载失败时跳过该动作，
-  `completion` 照常执行。`cyberspine-host` 里的 `Interrupts::pump` 是这一段的唯一实现，
-  `cyinevm` 和 maze 示例共用它。
+- `Load` 由 VM 执行：解析 → 读文件 + loader → `Vm::load`。装载失败时跳过该操作，
+  `completion` 照常执行。`Arbitration::poll` 产出 `Effect::Load`，`Vm::tick` 的 `apply` 是唯一
+  执行点，`cyinevm` 和 maze 示例共用它。
 - 不通过 MessagePack 传镜像字节：动作集合在任一瞬时是确定的，用引用 + 宿主解析即可。
 
 ---
@@ -431,7 +428,7 @@ cyinevm -i interrupt.csp --replay run.jsonl --trace
 - `--decisions <PATH>` 记录每一轮裁决；`--replay <PATH>` 用记录代替仲裁器。
 - 内置仲裁器是 `Unfinished` 恒不出现的特例，不是链的简化版。
 - 中断报告走 stderr（实例、路径、pc、tick、插值后的原因）；退出码不变。
-- maze 与 `cyinevm` 共用 [`cyberspine-host`](../crates/cyberspine-host) 的在途表/动作/兜底逻辑；
+- maze 与 `cyinevm` 共用 [`cyberspine-vm`](../crates/cyberspine-vm) 的在途表/动作/兜底逻辑；
   maze 只是把同一份 `Report` 画到屏幕上，并在 `--headless` 时打到 stderr。
 
 ---
@@ -455,16 +452,16 @@ cyinevm -i interrupt.csp --replay run.jsonl --trace
 | `reasons` 表、头字段、M7/I9 | [`crates/cyberspine-binfmt/src/image.rs`](../crates/cyberspine-binfmt/src/image.rs)、[`load.rs`](../crates/cyberspine-binfmt/src/load.rs) |
 | 字符串操作数、模板改写、reason 表 | [`crates/cyberspine-asm/src/assembler.rs`](../crates/cyberspine-asm/src/assembler.rs)、[`text.rs`](../crates/cyberspine-asm/src/assembler/text.rs) |
 | 状态机、`resume_interrupted` | [`crates/cyberspine-exec/src/coroutine.rs`](../crates/cyberspine-exec/src/coroutine.rs) |
-| 渲染、票据、`resolve` / `unload` / `parked`、静默 | [`crates/cyberspine-vm/src/host.rs`](../crates/cyberspine-vm/src/host.rs) |
-| 裁决流、`InterruptEvent` / `Ruling` / `Action` / `Batch` / `Arbiter` | [`crates/cyberspine-arbiter/src/lib.rs`](../crates/cyberspine-arbiter/src/lib.rs) |
+| 渲染、tick、效果分发、`load` / `stop` | [`crates/cyberspine-vm/src/vm.rs`](../crates/cyberspine-vm/src/vm.rs) |
+| 裁决流、`InterruptEvent` / `Ruling` / `Operation` / `Batch` / `Arbiter` | [`crates/cyberspine-arbiter/src/lib.rs`](../crates/cyberspine-arbiter/src/lib.rs) |
 | 帧头（`CSPB` / `CSPA` 共用） | [`crates/cyberspine-frame/src/lib.rs`](../crates/cyberspine-frame/src/lib.rs) |
 | ABI、dylib、rpc、线上消息 | [`crates/cyberspine-plugin/src/`](../crates/cyberspine-plugin/src/) 的 `abi.rs` / `dylib.rs` / `rpc.rs`、[`server.rs`](../crates/cyberspine-plugin/src/server.rs)；arbiter 的消息在 [`crates/cyberspine-arbiter/src/wire.rs`](../crates/cyberspine-arbiter/src/wire.rs) |
-| 在途票据表、`failure` 兜底、动作应用 | [`crates/cyberspine-host/src/interrupts.rs`](../crates/cyberspine-host/src/interrupts.rs) |
-| 实例表（`InstanceId` ↔ `InstanceRef`） | [`crates/cyberspine-host/src/registry.rs`](../crates/cyberspine-host/src/registry.rs) |
-| 装载与登记：一个 session + 它的实例表 | [`crates/cyberspine-host/src/run.rs`](../crates/cyberspine-host/src/run.rs) |
-| 宿主观测流 `Report` | [`crates/cyberspine-host/src/report.rs`](../crates/cyberspine-host/src/report.rs) |
-| 动作目录 | [`crates/cyberspine-host/src/actions.rs`](../crates/cyberspine-host/src/actions.rs) |
-| 决策日志与重放 | [`crates/cyberspine-host/src/decisions.rs`](../crates/cyberspine-host/src/decisions.rs) |
+| 在途票据表、`failure` 兜底、动作应用 | [`crates/cyberspine-vm/src/arbitration.rs`](../crates/cyberspine-vm/src/arbitration.rs) |
+| 实例表（`InstanceId` ↔ `InstanceRef`） | [`crates/cyberspine-vm/src/records.rs`](../crates/cyberspine-vm/src/records.rs) |
+| 装载与登记：一个 VM + 它的实例表 | [`crates/cyberspine-vm/src/vm.rs`](../crates/cyberspine-vm/src/vm.rs) |
+| 宿主观测流 `Report` | [`crates/cyberspine-vm/src/report.rs`](../crates/cyberspine-vm/src/report.rs) |
+| 动作目录 | [`crates/cyberspine-vm/src/actions.rs`](../crates/cyberspine-vm/src/actions.rs) |
+| 决策日志与重放 | [`crates/cyberspine-vm/src/decisions.rs`](../crates/cyberspine-vm/src/decisions.rs) |
 | `--interrupt` / `--actions` / `--decisions` 的 CLI 接线 | [`crates/cyberspine-runtime/src/run.rs`](../crates/cyberspine-runtime/src/run.rs)、[`cli.rs`](../crates/cyberspine-runtime/src/cli.rs) |
 | 示例：maze 的无路标路口 | [`demos/maze/src/arbiter.rs`](../demos/maze/src/arbiter.rs)、[`actions.rs`](../demos/maze/src/actions.rs)、[`maze.csa`](../demos/maze/maze.csa)、[`reverse.csa`](../demos/maze/reverse.csa) |
 
@@ -483,11 +480,11 @@ cyinevm -i interrupt.csp --replay run.jsonl --trace
 | `submit` / `poll` 两方法 | 方向与所有权不清；改为 `deliver` / `take -> Batch`，事件即回执 |
 | 每个事件恰好一条 `Decision` | 改为 `Unfinished* + Finished`：多轮不必让宿主重投递事件 |
 | 链是宿主的配置 | 链下沉为仲裁器实现；宿主只维护在途表，不设超时、不做链尾兜底 |
-| `InterruptEvent` 携带票据 | 改为 `EventId` + 只读字段；票据留在宿主，仲裁器不可能持有或伪造 |
+| `InterruptEvent` 携带票据 | 改为 `TicketId` + 只读字段；票据留在宿主，仲裁器不可能持有或伪造 |
 | `InterruptEvent` 不带提问者引用 | `Silence` / `Restore` 只能按 action 名猜；补 `instance: InstanceRef`，`Stop` 仍隐式 |
-| `Verdict::Switch` 当第三种裁决 | `Switch` 是 `Load` + `Stop`；原子集与完成性拆成两个正交维度 |
+| `Operation::Switch` 当第三种裁决 | `Switch` 是 `Load` + `Stop`；原子集与完成性拆成两个正交维度 |
 | 每个 dylib 调用只执行一次 | ABI 在缓冲不够时会重发同一请求；加 `seq` 缓存，让重发幂等 |
-| 重放只记终局裁决 | 一轮 `Unfinished` 也可能带 `actions`；按轮记录、按 tick 释放 |
+| 重放只记终局裁决 | 一轮 `Unfinished` 也可能带 `operations`；按轮记录、按 tick 释放 |
 
 ---
 
@@ -504,11 +501,11 @@ cyinevm -i interrupt.csp --replay run.jsonl --trace
 - `maze.csa` 的 `L_stuck`：`.var_i turn = 0` 时进入探测循环，连续 4 个 tick 按 `forward`
   （`moves` 不动、`bumps` 涨到 4），然后
   `INTR "no progress: x=… y=… heading=… bumps=…"`。
-- `Junction` 第 1 轮：`Unfinished`，`actions: [Silence(event.instance), Load("reverse.csa")]`，
+- `Junction` 第 1 轮：`Unfinished`，`operations: [Silence(event.instance), Load("reverse.csa")]`，
   note “the unsigned junction: backing off”。`reverse.csa` 是一拍 `backward`，把身体从
   `(4,11)` 退到 `(3,11)`；提问者仍挂起。
-- 第 2 轮（`now > interrupt_tick + 3`）：`Finished(Stop)`，
-  `actions: [Load("maze_left.csa")]`，note “turning left”。如果左转变体又卡住，仲裁器下一次
+- 第 2 轮（`now > interrupt_tick + 3`）：`Finished + Operation::Stop`，
+  `operations: [Load("maze_left.csa")]`，note “turning left”。如果左转变体又卡住，仲裁器下一次
   会切到 `maze_right.csa`。
 - 两个方向变体是同一份 `maze.csa`，只把 `.var_i turn = 0` 换成 `1` / `2`；`L_turn_left` /
   `L_turn_right` 转一次、把 `turn` 置回 0，然后回到普通颜色规则。默认地图 left 是正解，
@@ -519,10 +516,10 @@ cyinevm -i interrupt.csp --replay run.jsonl --trace
 ```text
 tick 3   maze: at (4,11), no marker, straight is a wall -> probe
 tick 7   probe: forward x4, moves unchanged, bumps=4 -> INTR
-         host: take_interrupts -> 1 ticket; take(now=8)
+         VM: poll -> 1 ticket; arbiter.take(now=8)
          arbiter: Unfinished + Silence + Load("reverse.csa")
 tick 8   reverse: backward one tick -> (3,11); HALT
-tick 11  host: take(now=11) -> Finished(Stop) + Load("maze_left.csa")
+tick 11  host: take(now=11) -> Finished + Operation::Stop + Load("maze_left.csa")
          maze_left: (3,11) -> (4,11) at the end of the tick
 tick 12  maze_left: at (4,11), wall ahead, turn=1 -> turn left
 tick 13  maze_left: north into the colour path; ... goal
@@ -555,14 +552,14 @@ turns 仍是 6。
 
 ### 14.4 宿主侧
 
-maze 没有自己的装载/仲裁循环：它和 `cyinevm` 共用 [`crates/cyberspine-host`](../crates/cyberspine-host)
-的 `Run`（装载 + 登记 + 每 tick pump）+ `Report`。`pump` 每个 tick 做四件事：
+maze 没有自己的装载/仲裁循环：它和 `cyinevm` 共用 [`crates/cyberspine-vm`](../crates/cyberspine-vm)
+的 `Vm`（装载 + 登记 + 每 tick poll）+ `Report`。`Vm::tick` 的顺序固定：
 
-1. 把 `Session::take_interrupts` 的票据变成 `InterruptEvent`，投给仲裁器，记在在途表；
-2. `arbiter.take(now)` 拿回 `Batch`；
-3. 每条 `Decision` 先应用 `Action`，再应用 `Completion`；`Unfinished` 重新挂起，`Finished`
-   消耗票据；
-4. 仲裁器整体失效时，给所有在途票据合成兜底裁决。
+1. `scheduler.resume` 收集本 tick 的 `Parked`；
+2. `arbitration.poll` 把 `Parked` 变成 `InterruptEvent` 交给仲裁器，并取回 `Batch`；
+3. 把每个 `Decision` 翻译成 `Effect`：`Unfinished` 只追加 trail，`Finished` 结算票，若实例仍
+   park 且同一轮没有 `Stop(interrupted)`，追加 `Effect::Resume`；
+4. `Vm::apply` 应用效果；`Fallback` 给 `abandoned` / `failure` 兜底。
 
 maze 只多做了两件事：用内存里的 `ActionResolver` 把 `"reverse.csa"` / `"maze_left.csa"` /
 `"maze_right.csa"` 解析成现场汇编的 `VerifiedImage`，以及把 `Report` 画到屏幕上。`cyinevm`
@@ -581,4 +578,4 @@ maze 只多做了两件事：用内存里的 `ActionResolver` 把 `"reverse.csa"
 | 测试 | [`demos/maze/tests/arbiter.rs`](../demos/maze/tests/arbiter.rs) |
 
 仲裁器只做 linked。dylib / rpc 打包由 `cyinevm --interrupt dylib:…|rpc:…` 覆盖；宿主侧仍是
-同一个 [`cyberspine-host`](../crates/cyberspine-host) 循环。
+同一个 [`cyberspine-vm`](../crates/cyberspine-vm) 循环。

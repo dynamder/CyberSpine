@@ -5,7 +5,7 @@ use cyberspine_asm::assembler::{generate_image, parse};
 use cyberspine_core::binfmt::load::VerifiedImage;
 use cyberspine_core::rig::Rig;
 use cyberspine_testkit::name as n;
-use cyberspine_vm::{DummyBackend, Host};
+use cyberspine_vm::{DummyBackend, Strict, Vm, VmConfig};
 
 const SOURCE: &str = r#"
 .layer 0
@@ -33,9 +33,14 @@ fn an_assembled_source_runs_and_produces_the_expected_commands() {
     let bytes = image.to_bytes();
     let loaded = VerifiedImage::from_bytes(&bytes).expect("the assembler's own output loads");
 
-    let (mut host, _) = Host::new(DummyBackend::new(rig))
-        .load(loaded)
-        .expect("the backend implements the rig the image was assembled for");
+    let (mut host, _) = Vm::<_, Strict>::start(
+        DummyBackend::new(rig),
+        loaded,
+        Box::default(),
+        VmConfig::default(),
+    )
+    .map_err(|(_, error)| error)
+    .expect("the backend implements the rig the image was assembled for");
     host.set_tracing(true);
 
     for _ in 0..3 {

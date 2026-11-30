@@ -5,8 +5,7 @@
 //! is why the ticking code is generic over `Backend` and `RigPolicy` rather than
 //! taking a boxed body.
 //!
-//! The host-side interrupt loop lives in [`cyberspine_host`]; this crate is the
-//! CLI around it.
+//! The VM lives in [`cyberspine_vm`]; this crate is the CLI around it.
 
 pub mod cli;
 pub mod linked;
@@ -15,9 +14,8 @@ mod trace;
 
 pub use cli::{Args, ReportFormat};
 pub use cyberspine_core::binfmt::load::VerifiedImage;
-pub use cyberspine_host::{
-    ActionDirectory, ActionError, ActionResolver, Interrupts, Log, LogError, Record, Registry,
-    Replay, Report,
+pub use cyberspine_vm::{
+    ActionDirectory, ActionError, ActionResolver, Log, LogError, Record, Replay, Report,
 };
 pub use linked::{LinkedBody, Notice, Official};
 pub use run::{Error, Feature, OnInterrupt, Options, RunMode, Stop, run_external, run_linked};

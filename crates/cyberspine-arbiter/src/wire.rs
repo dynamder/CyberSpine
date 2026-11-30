@@ -24,7 +24,7 @@ use crate::{Decision, InterruptEvent};
 pub const MAGIC: [u8; 4] = *b"CSPA";
 
 /// The protocol version this crate speaks.
-pub const VERSION: u16 = 1;
+pub const VERSION: u16 = 2;
 
 /// The largest a single `source`, `note` or action reference may be.
 ///

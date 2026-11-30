@@ -135,7 +135,7 @@ R1.3 改动 arbiter 线格式：升 `ABI_VERSION`，或引入 v2 帧。
 - 2026-11-21：诊断重构（[`diagnostics.md`](docs/diagnostics.md)）：单一 `Diagnostic` 载体、每 crate 稳定码、`cyberspine-report` 唯一渲染器；`cyinea`/`cyinevm` 的 `--json` 与 `--report json`；退出码改为 `3/4/5`；fault/INTR 的源行路径按镜像目录解析（此前打印的是相对路径）。R0.3 完成。
 - 2026-11-21：body 与 arbiter 的失败携带 `Cause`（码 + 消息 + help）；仲裁器失败跨线带码（预发布阶段不 bump 线上版本）。中断/裁决事件流搬进 `cyberspine-report`，`--json` 下与诊断、终态同一套记录。`Code` 支持运行时拥有的字符串，插件可以给自己的失败起名。
 - 2026-11-24：拆出 `cyberspine-run-report`：诊断渲染留在 `cyberspine-report`，中断/裁决事件流与运行终态独立；`cyinea` 不再经由报告层链接 host/arbiter。
-- 2026-11-24：maze demo 与 `cyinevm` 共用 `cyberspine-host::Run`（装载、登记、pump）和同一个事件渲染器；`maze --headless` 的输出与文档一致，并由快照钉住。
+- 2026-11-24：maze demo 与 `cyinevm` 共用 `cyberspine-host::Run`（装载、登记、pump；现已并入 `cyberspine-vm::Vm`）和同一个事件渲染器；`maze --headless` 的输出与文档一致，并由快照钉住。
 - 2026-11-24：诊断截断不再静默：`--json` 末尾追加 `kind:"truncated"`，人读末尾追加 `note`；诊断/事件渲染写不进 stderr 时按环境失败退出 5。
 - 2026-11-24：`--decisions` 在运行结束时显式 flush；写盘失败（磁盘满、只读挂载）按环境失败退出 5 并报 `rt.decisions`。
 - 2026-11-24：镜像写入路径补齐三条：`write_image` 拒绝超过 4 MiB 的产物，`verify` 先校验 debug 段再编码（短行表返回错误而非 panic），debug 标签名与 source 一样拒绝 NUL。

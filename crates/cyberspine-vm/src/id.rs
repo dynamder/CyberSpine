@@ -2,6 +2,7 @@
 
 use core::marker::PhantomData;
 
+use cyberspine_arbiter::TicketId;
 use cyberspine_core::exec::InstanceId;
 
 /// Issues one id per call and never reuses one.
@@ -25,6 +26,14 @@ impl<T> IdSource<T> {
 impl IdSource<InstanceId> {
     pub(crate) fn issue(&mut self) -> InstanceId {
         let id = InstanceId::new(self.next);
+        self.next += 1;
+        id
+    }
+}
+
+impl IdSource<TicketId> {
+    pub(crate) fn issue(&mut self) -> TicketId {
+        let id = TicketId::new(self.next);
         self.next += 1;
         id
     }

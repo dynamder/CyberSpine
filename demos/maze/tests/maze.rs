@@ -6,8 +6,8 @@ use cyberspine_demo_maze::{
     render::{self, Charset, Style},
 };
 use cyberspine_demo_maze_world::{DEFAULT_LAYOUT, MazeBackend};
-use cyberspine_host::Report;
-use cyberspine_vm::{Host, LoadError};
+use cyberspine_vm::Report;
+use cyberspine_vm::{LoadError, Strict, Vm, VmConfig};
 
 #[test]
 fn the_clock_comes_from_the_image() {
@@ -23,9 +23,14 @@ fn the_assembled_bytes_load_and_run() {
         .to_bytes();
     let loaded = VerifiedImage::from_bytes(&bytes).expect("the assembler's own output loads");
 
-    let host = Host::new(MazeBackend::new());
-    host.load(loaded)
-        .expect("the demo backend implements the rig the image declares");
+    Vm::<_, Strict>::start(
+        MazeBackend::new(),
+        loaded,
+        Box::default(),
+        VmConfig::default(),
+    )
+    .map_err(|(_, error)| error)
+    .expect("the demo backend implements the rig the image declares");
 }
 
 #[test]
@@ -102,21 +107,21 @@ fn the_ruling_log_sits_below_the_board_without_moving_it() {
 
 #[test]
 fn a_silent_finish_does_not_become_a_ruling_line() {
-    use cyberspine_arbiter::{EventId, Verdict};
-    use cyberspine_host::Report;
+    use cyberspine_arbiter::{Completion, TicketId};
+    use cyberspine_vm::Report;
 
     let silent = Report::Finished {
-        event: EventId::new(0),
+        ticket: TicketId::new(0),
         tick: 0,
         rounds: 0,
         last: None,
         note: "".into(),
-        actions: Vec::new(),
-        verdict: Verdict::Stop,
+        operations: Vec::new(),
+        completion: Completion::Finished,
     };
     assert!(render::event_lines([&silent]).is_empty());
 
-    let spoken = Report::Verdict {
+    let spoken = Report::Settlement {
         message: "continue".into(),
     };
     let mut expected = Vec::new();

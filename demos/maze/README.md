@@ -28,12 +28,12 @@ demo 按职责拆成四个 crate；边界就是 `cargo -p` 的包名：
 | [`world/`](world/) | `cyberspine-demo-maze-world` | 身体：迷宫、`MazeBackend`、rig。没有宿主、终端或传输。 |
 | [`dylib/`](dylib/) | `cyberspine-demo-maze-dylib` | 把身体编成 `cdylib`；产物只有动态库。 |
 | [`rpc/`](rpc/) | `cyberspine-demo-maze-rpc` | 把身体跑成进程：`maze-serve` 监听 TCP。 |
-| 根目录 | `cyberspine-demo-maze` | 宿主：`maze.csa` / `reverse.csa`、linked 仲裁器、`Session` 和终端渲染。 |
+| 根目录 | `cyberspine-demo-maze` | 宿主：`maze.csa` / `reverse.csa`、linked 仲裁器、`Session` 包装和终端渲染。 |
 
 `world` 是唯一的身体实现；`dylib` 和 `rpc` 都只是它的打包，宿主只认 `Backend`。
 `maze.csa`、`reverse.csa` 和 `maze.rig.json` 放在根目录，因为它们是「动作 + 身体契约」这对输入，
 不属于任何一层。宿主侧的仲裁循环不是这个 demo 私有的：它来自
-[`cyberspine-host`](../../crates/cyberspine-host)，和 `cyinevm` 用的是同一份。
+[`cyberspine-vm::Vm`](../../crates/cyberspine-vm/src/vm.rs)，和 `cyinevm` 用的是同一份。
 
 ## 这个 demo 展示的工作方式
 
@@ -174,7 +174,7 @@ interrupt 0: finished after 1 round(s), last: junction: the unsigned junction: b
   显式保证。它也是非终局的“停身”：实例仍存活、仍可裁决，只是退出命令合并。
 
 仲裁器只做 linked。想换成动态库或 RPC 仲裁器，用 `cyinevm --interrupt dylib:…|rpc:…`；宿主侧
-仍是同一个 [`cyberspine-host`](../../crates/cyberspine-host) 循环，见
+仍是同一个 [`cyberspine-vm::Vm`](../../crates/cyberspine-vm/src/vm.rs) 循环，见
 [`docs/interrupt.md`](../../docs/interrupt.md) §7 和 §14。
 
 ## 跨边界时看到什么

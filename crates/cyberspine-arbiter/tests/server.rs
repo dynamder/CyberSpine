@@ -6,28 +6,27 @@
 
 use cyberspine_arbiter::wire::{self, Hello, Kind, Tick};
 use cyberspine_arbiter::{
-    Arbiter, Batch, Connection, Decision, EventId, InstanceRef, InterruptEvent, Ruling, Server,
-    Verdict,
+    Arbiter, Batch, Connection, Decision, InstanceRef, InterruptEvent, Ruling, Server, TicketId,
 };
 
 /// Counts what it was asked to deliver and answers one `Finished` per event.
 #[derive(Default)]
 struct Counter {
-    delivered: Vec<EventId>,
+    delivered: Vec<TicketId>,
 }
 
 impl Arbiter for Counter {
     fn deliver(&mut self, event: InterruptEvent) {
-        self.delivered.push(event.event);
+        self.delivered.push(event.ticket);
     }
 
     fn take(&mut self, _now: u64) -> Batch {
         Batch::from(
             self.delivered
                 .drain(..)
-                .map(|event| Decision {
-                    event,
-                    ruling: Ruling::finished(Vec::new(), Verdict::Continue),
+                .map(|ticket| Decision {
+                    ticket,
+                    ruling: Ruling::finished(Vec::new()),
                 })
                 .collect::<Vec<_>>(),
         )
@@ -36,7 +35,7 @@ impl Arbiter for Counter {
 
 fn event(seq: u64) -> InterruptEvent {
     InterruptEvent {
-        event: EventId::new(seq),
+        ticket: TicketId::new(seq),
         instance: InstanceRef::new(0),
         pc: 0,
         tick: 0,

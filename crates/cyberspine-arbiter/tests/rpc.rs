@@ -9,13 +9,13 @@
 use std::time::Duration;
 
 use cyberspine_arbiter::{
-    Arbiter, Batch, Completion, EventId, InstanceRef, InterruptEvent, RpcArbiter, Verdict, rpc,
+    Arbiter, Batch, Completion, InstanceRef, InterruptEvent, RpcArbiter, TicketId, rpc,
 };
 use cyberspine_arbiter_fixture::Scripted;
 
 fn event() -> InterruptEvent {
     InterruptEvent {
-        event: EventId::new(9),
+        ticket: TicketId::new(9),
         instance: InstanceRef::new(0),
         pc: 1,
         tick: 3,
@@ -61,7 +61,7 @@ fn two_rounds_cross_a_socket() {
     let first = next_batch(&mut arbiter, 0);
     assert!(first.failure.is_none(), "{:?}", first.failure);
     assert_eq!(first.decisions.len(), 1);
-    assert_eq!(first.decisions[0].event, EventId::new(9));
+    assert_eq!(first.decisions[0].ticket, TicketId::new(9));
     assert!(matches!(
         first.decisions[0].ruling.completion,
         Completion::Unfinished
@@ -71,7 +71,7 @@ fn two_rounds_cross_a_socket() {
     assert!(second.failure.is_none(), "{:?}", second.failure);
     assert!(matches!(
         second.decisions[0].ruling.completion,
-        Completion::Finished(Verdict::Continue)
+        Completion::Finished
     ));
 
     drop(arbiter);
@@ -139,7 +139,7 @@ fn a_second_host_is_served_while_the_first_is_connected() {
     let settled = next_batch(&mut first, 1);
     assert!(matches!(
         settled.decisions[0].ruling.completion,
-        Completion::Finished(_)
+        Completion::Finished
     ));
 
     let mut second = rpc::connect_with_timeout(&address.to_string(), Duration::from_secs(2))

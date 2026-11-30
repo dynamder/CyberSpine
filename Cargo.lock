@@ -379,7 +379,6 @@ dependencies = [
  "cyberspine-backend",
  "cyberspine-core",
  "cyberspine-demo-maze-world",
- "cyberspine-host",
  "cyberspine-manifest",
  "cyberspine-run-report",
  "cyberspine-testkit",
@@ -433,20 +432,6 @@ dependencies = [
 [[package]]
 name = "cyberspine-frame"
 version = "0.1.0"
-
-[[package]]
-name = "cyberspine-host"
-version = "0.1.0"
-dependencies = [
- "cyberspine-arbiter",
- "cyberspine-core",
- "cyberspine-diag",
- "cyberspine-testkit",
- "cyberspine-vm",
- "serde",
- "serde_json",
- "thiserror",
-]
 
 [[package]]
 name = "cyberspine-isa"
@@ -509,8 +494,8 @@ version = "0.1.0"
 dependencies = [
  "cyberspine-arbiter",
  "cyberspine-diag",
- "cyberspine-host",
  "cyberspine-report",
+ "cyberspine-vm",
  "insta",
  "serde",
  "serde_json",
@@ -527,7 +512,6 @@ dependencies = [
  "cyberspine-backend",
  "cyberspine-core",
  "cyberspine-diag",
- "cyberspine-host",
  "cyberspine-manifest",
  "cyberspine-panic-fixture",
  "cyberspine-run-report",
@@ -558,9 +542,12 @@ dependencies = [
 name = "cyberspine-vm"
 version = "0.1.0"
 dependencies = [
+ "cyberspine-arbiter",
  "cyberspine-core",
  "cyberspine-diag",
  "cyberspine-testkit",
+ "serde",
+ "serde_json",
  "thiserror",
 ]
 

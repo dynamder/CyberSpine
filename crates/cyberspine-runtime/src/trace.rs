@@ -1,6 +1,6 @@
 use std::io::{self, Write};
 
-use cyberspine_vm::{Backend, RigPolicy, Session, TickRef};
+use cyberspine_vm::{Scheduler, TickRef};
 
 /// One line per tick on stdout, in the image's muscle order.
 pub struct Trace {
@@ -28,9 +28,9 @@ impl Trace {
         Ok(())
     }
 
-    pub fn drain<B: Backend, P: RigPolicy>(&mut self, session: &Session<B, P>) -> io::Result<()> {
+    pub fn drain(&mut self, scheduler: &Scheduler) -> io::Result<()> {
         let mut out = io::stdout().lock();
-        for tick in session.trace() {
+        for tick in scheduler.trace() {
             if tick.now < self.next {
                 continue;
             }
@@ -40,7 +40,7 @@ impl Trace {
             }
         }
 
-        let dropped = session.trace_dropped();
+        let dropped = scheduler.trace_dropped();
         if dropped > self.dropped {
             self.dropped = dropped;
             eprintln!("warning: the trace ring dropped {dropped} tick(s); the trace is incomplete");

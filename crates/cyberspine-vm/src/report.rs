@@ -1,23 +1,23 @@
-//! What the host did with one ruling, kept as data so a terminal, a screen and
-//! a test all read the same stream.
+//! What the VM did with one ruling, kept as data so a terminal, a screen and a
+//! test all read the same stream.
 
-use cyberspine_arbiter::{Action, EventId, Verdict};
+use cyberspine_arbiter::{Completion, Operation, TicketId};
+use cyberspine_core::exec::InstanceId;
 use cyberspine_diag::{Anchor, Cause};
-use cyberspine_vm::InstanceId;
 
-/// The last `Unfinished` round of an event, as the stderr line quotes it.
+/// The last `Unfinished` round of a ticket, as the stderr line quotes it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RoundTrace {
     pub source: Box<str>,
     pub note: Box<str>,
 }
 
-/// One observation from the in-flight table. Rounds carry the actions they
+/// One observation from the in-flight table. Rounds carry the operations they
 /// applied so a caller can show what the arbiter did, not just what it said.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Report {
     Interrupt {
-        event: EventId,
+        ticket: TicketId,
         instance: InstanceId,
         action: Box<str>,
         pc: usize,
@@ -28,39 +28,39 @@ pub enum Report {
         site: Option<Anchor>,
     },
     Round {
-        event: EventId,
+        ticket: TicketId,
         tick: u64,
         round: usize,
         source: Box<str>,
         note: Box<str>,
-        actions: Vec<Action>,
+        operations: Vec<Operation>,
     },
     Finished {
-        event: EventId,
+        ticket: TicketId,
         tick: u64,
         rounds: usize,
         last: Option<RoundTrace>,
         note: Box<str>,
-        actions: Vec<Action>,
-        verdict: Verdict,
+        operations: Vec<Operation>,
+        completion: Completion,
     },
     Unknown {
-        event: EventId,
+        ticket: TicketId,
     },
-    /// The arbiter has taken this event and will never answer it; the host
-    /// settled it with the fallback verdict.
+    /// The arbiter has taken this ticket and will never answer it; the VM
+    /// settled it with the fallback.
     Abandoned {
-        event: EventId,
+        ticket: TicketId,
     },
     Action {
-        event: EventId,
+        ticket: TicketId,
         message: Box<str>,
     },
     Carry {
-        event: EventId,
+        ticket: TicketId,
         message: Box<str>,
     },
-    Verdict {
+    Settlement {
         message: Box<str>,
     },
     Failed {

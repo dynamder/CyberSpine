@@ -1,7 +1,7 @@
 //! Recording and replaying the ruling stream.
 //!
 //! The record is the VM's external input: for every round the host applied, the
-//! event it answered, the tick it applied it at, the [`Action`]s the round
+//! ticket it answered, the tick it applied it at, the [`Operation`]s the round
 //! carried and its [`Completion`]. `source` and `note` are deliberately absent —
 //! who adjudicated is observability, not replay input.
 //!
@@ -15,8 +15,8 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use cyberspine_arbiter::{
-    Action, Arbiter, Batch, Completion, Decision, EventId, InterruptEvent, Notice, NoticeSource,
-    Ruling,
+    Arbiter, Batch, Completion, Decision, InterruptEvent, Notice, NoticeSource, Operation, Ruling,
+    TicketId,
 };
 use cyberspine_diag::Code;
 use serde::{Deserialize, Serialize};
@@ -24,19 +24,19 @@ use serde::{Deserialize, Serialize};
 /// One applied round.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Record {
-    pub event: u64,
+    pub ticket: u64,
     pub tick: u64,
     #[serde(default)]
-    pub actions: Vec<Action>,
+    pub operations: Vec<Operation>,
     pub completion: Completion,
 }
 
 impl Record {
-    pub fn new(event: EventId, tick: u64, ruling: &Ruling) -> Self {
+    pub fn new(ticket: TicketId, tick: u64, ruling: &Ruling) -> Self {
         Self {
-            event: event.get(),
+            ticket: ticket.get(),
             tick,
-            actions: ruling.actions.clone(),
+            operations: ruling.operations.clone(),
             completion: ruling.completion,
         }
     }
@@ -102,7 +102,7 @@ fn finish_writer<W: Write>(mut out: BufWriter<W>, path: &Path) -> Result<(), Log
 pub struct Replay {
     path: PathBuf,
     script: HashMap<u64, VecDeque<Record>>,
-    live: Vec<EventId>,
+    live: Vec<TicketId>,
     stats: Rc<ReplayStats>,
 }
 
@@ -143,7 +143,7 @@ impl Replay {
                     source,
                 })?;
             total += 1;
-            script.entry(record.event).or_default().push_back(record);
+            script.entry(record.ticket).or_default().push_back(record);
         }
 
         Ok(Self {
@@ -179,10 +179,10 @@ impl Replay {
 
 impl Arbiter for Replay {
     fn deliver(&mut self, event: InterruptEvent) {
-        if !self.script.contains_key(&event.event.get()) {
+        if !self.script.contains_key(&event.ticket.get()) {
             self.stats.orphans.set(self.stats.orphans.get() + 1);
         }
-        self.live.push(event.event);
+        self.live.push(event.ticket);
     }
 
     fn take(&mut self, now: u64) -> Batch {
@@ -190,10 +190,10 @@ impl Arbiter for Replay {
         let mut abandoned = Vec::new();
         let mut settled = Vec::new();
 
-        for event in &self.live {
-            let Some(rounds) = self.script.get_mut(&event.get()) else {
-                abandoned.push(*event);
-                settled.push(*event);
+        for ticket in &self.live {
+            let Some(rounds) = self.script.get_mut(&ticket.get()) else {
+                abandoned.push(*ticket);
+                settled.push(*ticket);
                 continue;
             };
             let mut finished = false;
@@ -203,13 +203,13 @@ impl Arbiter for Replay {
                 }
                 let record = rounds.pop_front().expect("a front exists");
                 self.stats.applied.set(self.stats.applied.get() + 1);
-                let done = matches!(record.completion, Completion::Finished(_));
+                let done = matches!(record.completion, Completion::Finished);
                 decisions.push(Decision {
-                    event: *event,
+                    ticket: *ticket,
                     ruling: Ruling {
                         source: "replay".into(),
                         note: Box::default(),
-                        actions: record.actions,
+                        operations: record.operations,
                         completion: record.completion,
                     },
                 });
@@ -219,14 +219,14 @@ impl Arbiter for Replay {
                 }
             }
             if finished {
-                settled.push(*event);
+                settled.push(*ticket);
             } else if rounds.is_empty() {
-                abandoned.push(*event);
-                settled.push(*event);
+                abandoned.push(*ticket);
+                settled.push(*ticket);
             }
         }
 
-        self.live.retain(|event| !settled.contains(event));
+        self.live.retain(|ticket| !settled.contains(ticket));
         Batch {
             decisions,
             abandoned,
@@ -316,7 +316,6 @@ pub enum LogError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cyberspine_arbiter::Verdict;
 
     fn scratch(name: &str) -> PathBuf {
         let root = std::env::temp_dir().join(format!("csp-log-{}-{name}", std::process::id()));
@@ -327,7 +326,7 @@ mod tests {
 
     fn event(seq: u64) -> InterruptEvent {
         InterruptEvent {
-            event: EventId::new(seq),
+            ticket: TicketId::new(seq),
             instance: cyberspine_arbiter::InstanceRef::new(0),
             pc: 0,
             tick: 0,
@@ -344,7 +343,7 @@ mod tests {
         Ruling {
             source: "test".into(),
             note: "noise".into(),
-            actions: Vec::new(),
+            operations: Vec::new(),
             completion,
         }
     }
@@ -356,15 +355,15 @@ mod tests {
 
         let mut log = Log::create(&path).expect("the log is created");
         log.write(&Record::new(
-            EventId::new(3),
+            TicketId::new(3),
             5,
             &ruling(Completion::Unfinished),
         ))
         .expect("the round is written");
         log.write(&Record::new(
-            EventId::new(3),
+            TicketId::new(3),
             9,
-            &ruling(Completion::Finished(Verdict::Stop)),
+            &ruling(Completion::Finished),
         ))
         .expect("the round is written");
         drop(log);
@@ -387,7 +386,7 @@ mod tests {
         assert_eq!(second.decisions.len(), 1);
         assert!(matches!(
             second.decisions[0].ruling.completion,
-            Completion::Finished(Verdict::Stop)
+            Completion::Finished
         ));
         assert_eq!(replay.unused(), 0);
 
@@ -410,7 +409,7 @@ mod tests {
         );
         assert_eq!(
             batch.abandoned,
-            vec![EventId::new(7)],
+            vec![TicketId::new(7)],
             "but it knows no round is coming, so the host can settle the ticket"
         );
         assert_eq!(replay.orphans(), 1);
@@ -424,7 +423,7 @@ mod tests {
         let path = root.join("run.jsonl");
         let mut log = Log::create(&path).expect("the log is created");
         log.write(&Record::new(
-            EventId::new(2),
+            TicketId::new(2),
             0,
             &ruling(Completion::Unfinished),
         ))
@@ -438,7 +437,7 @@ mod tests {
         assert_eq!(first.decisions.len(), 1, "the recorded round is released");
         assert_eq!(
             first.abandoned,
-            vec![EventId::new(2)],
+            vec![TicketId::new(2)],
             "the script ends without a verdict, so no later round can arrive"
         );
 
@@ -451,9 +450,9 @@ mod tests {
         let path = root.join("run.jsonl");
         let mut log = Log::create(&path).expect("the log is created");
         log.write(&Record::new(
-            EventId::new(1),
+            TicketId::new(1),
             0,
-            &ruling(Completion::Finished(Verdict::Stop)),
+            &ruling(Completion::Finished),
         ))
         .expect("the round is written");
         drop(log);
@@ -498,9 +497,9 @@ mod tests {
     fn a_full_device_fails_when_the_log_is_finished() {
         let mut log = Log::create(Path::new("/dev/full")).expect("/dev/full opens");
         log.write(&Record::new(
-            EventId::new(0),
+            TicketId::new(0),
             0,
-            &ruling(Completion::Finished(Verdict::Stop)),
+            &ruling(Completion::Finished),
         ))
         .expect("the record fits the buffer");
         let error = log.finish().expect_err("the device is full");

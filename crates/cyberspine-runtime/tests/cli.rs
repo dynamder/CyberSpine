@@ -846,7 +846,7 @@ fn a_decision_log_replays_the_same_run() {
     assert!(first.status.success(), "stderr: {}", stderr(&first));
 
     let text = fs::read_to_string(&log).expect("the log is written");
-    assert!(text.contains("\"finished\":\"continue\""), "log: {text}");
+    assert!(text.contains("\"completion\":\"finished\""), "log: {text}");
     assert_eq!(text.lines().count(), 1, "one interrupt, one round: {text}");
 
     let replay = run(vec![
@@ -869,7 +869,7 @@ fn a_decision_log_replays_the_same_run() {
 }
 
 /// `docs/interrupt.md` §7.6: an event the recording never answers is settled
-/// with the fallback verdict, so `--until-halt` against a shorter recording
+/// with the fallback, so `--until-halt` against a shorter recording
 /// ends instead of waiting for a round that cannot arrive.
 #[test]
 fn until_halt_ends_when_the_replay_has_no_round() {
@@ -878,7 +878,7 @@ fn until_halt_ends_when_the_replay_has_no_round() {
     let replay = dir.join("run.jsonl");
     fs::write(
         &replay,
-        "{\"event\":0,\"tick\":0,\"actions\":[],\"completion\":{\"finished\":\"continue\"}}\n",
+        "{\"ticket\":0,\"tick\":0,\"operations\":[],\"completion\":\"finished\"}\n",
     )
     .expect("the recording is written");
 
@@ -904,7 +904,7 @@ fn until_halt_ends_when_the_replay_has_no_round() {
 }
 
 /// `docs/runtime.md` §1: an arbiter that stops adjudicating is an environment
-/// failure, even though the host keeps the run going on the fallback verdict.
+/// failure, even though the host keeps the run going on the fallback.
 #[cfg(feature = "dylib")]
 #[test]
 fn an_arbiter_that_fails_mid_run_exits_five() {
@@ -1075,7 +1075,7 @@ fn ctrl_c_reports_stopped_and_says_nothing_about_the_replay() {
     let replay = dir.join("run.jsonl");
     fs::write(
         &replay,
-        "{\"event\":9,\"tick\":0,\"actions\":[],\"completion\":{\"finished\":\"stop\"}}\n",
+        "{\"ticket\":9,\"tick\":0,\"operations\":[],\"completion\":\"finished\"}\n",
     )
     .expect("the recording is written");
 
@@ -1191,7 +1191,7 @@ fn a_replay_that_diverges_is_reported_as_a_warning() {
     let log = dir.join("run.jsonl");
     std::fs::write(
         &log,
-        "{\"event\":0,\"tick\":0,\"actions\":[],\"completion\":\"unfinished\"}\n",
+        "{\"ticket\":0,\"tick\":0,\"operations\":[],\"completion\":\"unfinished\"}\n",
     )
     .expect("the decision log is written");
     let image = write_image(&dir, "halt.csp", HALT, MANIFEST);
@@ -1219,7 +1219,7 @@ fn a_diverged_replay_is_a_json_warning_too() {
     let log = dir.join("run.jsonl");
     std::fs::write(
         &log,
-        "{\"event\":0,\"tick\":0,\"actions\":[],\"completion\":\"unfinished\"}\n",
+        "{\"ticket\":0,\"tick\":0,\"operations\":[],\"completion\":\"unfinished\"}\n",
     )
     .expect("the decision log is written");
     let image = write_image(&dir, "halt.csp", HALT, MANIFEST);

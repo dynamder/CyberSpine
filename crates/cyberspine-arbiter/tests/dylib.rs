@@ -7,9 +7,7 @@
 
 use std::path::PathBuf;
 
-use cyberspine_arbiter::{
-    Arbiter, Completion, EventId, InstanceRef, InterruptEvent, Verdict, dylib,
-};
+use cyberspine_arbiter::{Arbiter, Completion, InstanceRef, InterruptEvent, TicketId, dylib};
 use cyberspine_testkit as testkit;
 
 fn fixture() -> PathBuf {
@@ -18,7 +16,7 @@ fn fixture() -> PathBuf {
 
 fn event() -> InterruptEvent {
     InterruptEvent {
-        event: EventId::new(7),
+        ticket: TicketId::new(7),
         instance: InstanceRef::new(0),
         pc: 3,
         tick: 12,
@@ -41,7 +39,7 @@ fn two_rounds_cross_the_library_boundary() {
     let first = arbiter.take(0);
     assert!(first.failure.is_none(), "{:?}", first.failure);
     assert_eq!(first.decisions.len(), 1);
-    assert_eq!(first.decisions[0].event, EventId::new(7));
+    assert_eq!(first.decisions[0].ticket, TicketId::new(7));
     assert!(matches!(
         first.decisions[0].ruling.completion,
         Completion::Unfinished
@@ -52,7 +50,7 @@ fn two_rounds_cross_the_library_boundary() {
     assert_eq!(second.decisions.len(), 1);
     assert!(matches!(
         second.decisions[0].ruling.completion,
-        Completion::Finished(Verdict::Continue)
+        Completion::Finished
     ));
 }
 

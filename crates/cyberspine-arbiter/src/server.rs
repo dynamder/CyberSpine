@@ -7,7 +7,7 @@
 pub use cyberspine_plugin::server::{Connection, Serve, panic_message};
 
 use crate::wire::{self, Failure, Hello, Kind, Rulings, Tick, Welcome, WireCause};
-use crate::{Action, Arbiter, Decision};
+use crate::{Arbiter, Decision, Operation};
 
 /// An arbiter plus the buffer its replies are built in.
 pub struct Server<A: Arbiter> {
@@ -139,14 +139,14 @@ fn first_overlong(decisions: &[Decision]) -> Option<String> {
         let ruling = &decision.ruling;
         let a_text_is_long = over(&ruling.source)
             || over(&ruling.note)
-            || ruling.actions.iter().any(|action| match action {
-                Action::Load { action } => over(action),
+            || ruling.operations.iter().any(|operation| match operation {
+                Operation::Load { action } => over(action),
                 _ => false,
             });
         if a_text_is_long {
             return Some(format!(
                 "event {}: a ruling text is above the {}-byte cap",
-                decision.event,
+                decision.ticket,
                 wire::MAX_TEXT_LEN
             ));
         }

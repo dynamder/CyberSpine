@@ -11,6 +11,7 @@ use cyberspine_core::exec::{
     Coroutine, Fault, InstanceId, InterruptError, SensorsView, Status, Step,
 };
 use cyberspine_core::isa::clock::Hz;
+use cyberspine_diag::{Anchor, Site};
 
 use crate::id::IdSource;
 
@@ -219,6 +220,21 @@ impl Scheduler {
         self.coroutines.is_empty()
     }
 
+    /// Where instruction `pc` of `instance` came from, when its image carries a
+    /// debug segment that covers it.
+    pub fn source_of(&self, instance: InstanceId, pc: usize) -> Option<Anchor> {
+        let coroutine = self.coroutine(instance)?;
+        let debug = coroutine.image().debug()?;
+        let line = debug.line(pc)?;
+        Some(Anchor::new(
+            resolve_debug_path(coroutine.action(), debug.source()),
+            Site::Source {
+                line: line.line,
+                column: u32::from(line.column),
+            },
+        ))
+    }
+
     pub fn is_parked(&self, instance: InstanceId, reason: u32) -> bool {
         self.coroutine(instance).is_some_and(|coroutine| {
             coroutine.status() == Status::Interrupted
@@ -403,3 +419,13 @@ impl<'t> Iterator for TraceIter<'t> {
 }
 
 impl ExactSizeIterator for TraceIter<'_> {}
+
+fn resolve_debug_path(image: &str, source: &str) -> Box<str> {
+    let image = std::path::Path::new(image);
+    match image.parent() {
+        Some(dir) if !dir.as_os_str().is_empty() => {
+            dir.join(source).display().to_string().into_boxed_str()
+        }
+        _ => source.into(),
+    }
+}

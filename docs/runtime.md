@@ -74,7 +74,7 @@ cyinevm -i <IMAGE> [-i <IMAGE> ...] [-b <SPEC>] [--on-interrupt stop|continue]
 muscles、`SensorSource::Backend` 的 `sensors_f` / `sensors_i`。
 
 dummy 不可能是镜像的 rig：镜像只有指纹，没有 manifest 文本，而 `BoundFingerprint` 刻意
-没有从 `[u8; 32]` 构造的入口。它没有身份可报，因此这条路径使用 `Host<_, ShapeOnly>`
+没有从 `[u8; 32]` 构造的入口。它没有身份可报，因此这条路径使用 `Vm<_, ShapeOnly>`
 （只按 shape 约束），并在 stderr 打印：
 
 ```text
@@ -129,7 +129,7 @@ release 镜像只有 `pc`（`asm.md` §8、`binfmt.md` §6.7）。两种构建�
 并报 `rt.decisions`。日志写不进去只改退出码：`--report` 的 `outcome` 仍描述运行本身，一次
 faulted 的运行不会变成 `environment`。`--replay <PATH>` 用记录代替仲裁器重跑同一段轨迹。
 模型与边界见
-[`interrupt.md`](interrupt.md)。maze 的默认运行是同一套 `cyberspine-host` 循环的完整示例
+[`interrupt.md`](interrupt.md)。maze 的默认运行是同一套 `cyberspine-vm` 循环的完整示例
 （无路标路口 → 撞墙探测 → `reverse.csa` 退后 → `maze_left/right` 变体），见
 [`interrupt.md`](interrupt.md) §14 与 [`demos/maze/README.md`](../demos/maze/README.md)。
 
@@ -145,7 +145,7 @@ Ctrl-C 由 `ctrlc` 捕获，设置停止标志；当前循环结束后进程以 
 
 所有实例都结束后退出。它同样会停止驱动身体；文档和 `--help` 都明确这一点。
 
-因为实时模式通过 `Session::advance` 追帧，`--until-halt` 在帧边界检查，最多可能多跑
+因为实时模式通过 `Vm::advance` 追帧，`--until-halt` 在帧边界检查，最多可能多跑
 一个补帧上限（当前 8 tick）。
 
 ### 3.4 `--unpaced`
@@ -157,12 +157,12 @@ Ctrl-C 由 `ctrlc` 捕获，设置停止标志；当前循环结束后进程以 
 ## 4. Pacing
 
 - 默认与 `--until-halt`：每帧睡眠 `dt = 1/hz`，把真实经过的时间交给
-  `Session::advance`；accumulator 的余量留在宿主，永不进入 VM。
-- `--ticks` 实时模式：按 deadline 精确跑 N 次 `Session::tick`；tick 变慢时由 deadline
+  `Vm::advance`；accumulator 的余量留在宿主，永不进入 VM。
+- `--ticks` 实时模式：按 deadline 精确跑 N 次 `Vm::tick`；tick 变慢时由 deadline
   自然追赶，不改变任何 tick 的内容。
-- 追赶上限是 `Session` 的 `max_ticks_per_frame`（默认 8）；超过时丢弃余量并计数，
+- 追赶上限是 `Vm` 的 `max_ticks_per_frame`（默认 8）；超过时丢弃余量并计数，
   这是宿主策略，不进入 VM（`isa.md` §6.3）。
-- `--unpaced`：直接 `Session::tick`，不读真实时间。
+- `--unpaced`：直接 `Vm::tick`，不读真实时间。
 
 虚拟时间只由镜像的 `hz` 定义；实时走快或走慢不改变任何 tick 的语义。
 
@@ -210,9 +210,9 @@ help: rebuild with `cargo build -p cyberspine-runtime --features rpc`
 
 `dylib` 同理。`dummy` 和静态链接 body 不需要这两个 feature。
 
-宿主侧的 `Run`（装载 + 登记）/ `Registry` / `Interrupts` / `Report` / 动作目录 / 决策日志在
-[`cyberspine-host`](../crates/cyberspine-host)；`cyberspine-runtime` 只做 CLI 接线和 feature 选择。
-maze 示例复用同一份循环；它的 `cyberspine-host` 不依赖这两个 feature（body 的三种打包仍由
+宿主侧的 `Vm`（装载 + 登记）/ `LoadLedger` / `Arbitration` / `Report` / 动作目录 / 决策日志在
+[`cyberspine-vm`](../crates/cyberspine-vm)；`cyberspine-runtime` 只做 CLI 接线和 feature 选择。
+maze 示例复用同一份循环；它的 `cyberspine-vm` 不依赖这两个 feature（body 的三种打包仍由
 `cyberspine-backend` 的 feature 决定）。
 
 只构建静态版本：

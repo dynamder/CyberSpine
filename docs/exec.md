@@ -1,7 +1,7 @@
 # cyber-spine 执行核心实现规范
 
 状态：v1 实现约束
-适用范围：`Instance` 的状态与生命周期、`resume` 的执行循环、50 条指令的落地语义、fuel、`WAIT` 换算、命令缓冲区
+适用范围：`Coroutine` 的状态与生命周期、`resume` 的执行循环、50 条指令的落地语义、fuel、`WAIT` 换算、命令缓冲区
 依赖：`docs/isa.md` 定义**语义**，本文件定义**实现必须满足的判据与边界**。两者冲突时以 `isa.md` 为准。
 
 ---
@@ -33,14 +33,18 @@
 2. `WAIT` 不睡眠，只算一个数写进 `wake_at` 然后返回。
 3. `FEXCITE` 只写实例自己的缓冲区，不触碰任何人。
 4. 一条镜像的执行可以在没有后端、没有物理世界的 PC 上完整重放。
-5. 「实例之间除了命令贡献和 sensor 之外没有交互通道」（`isa.md` §2.4）在实现上是**结构性的**：`Instance` 不持有任何引用，程序按调用传入，实例之间没有共享的可变状态。
+5. 「实例之间除了命令贡献和 sensor 之外没有交互通道」（`isa.md` §2.4）在实现上是**结构性的**：`Coroutine` 只拥有自己的镜像与状态，实例之间没有共享的可变状态。
 
 ---
 
 ## 2. 状态布局
 
 ```rust
-pub struct Instance {
+pub struct Coroutine {
+    id: InstanceId,           // 宿主分配的稳定句柄
+    action: Box<str>,         // 装载时的动作名；中断用它报告来源
+    image: VerifiedImage,     // 静态校验过的镜像
+
     pc: usize,                // 指令下标，不是字节偏移
     regs: Registers,          // [f32; 64] + [i32; 64]
 
@@ -65,7 +69,7 @@ pub struct PendingInterrupt { pub reason: u32, pub pc: usize }
 
 `Interrupted` 不是结束：实例仍持有全部状态，只是 `resume` 在它上面返回 `Parked`，直到宿主用 `resume_interrupted(reason)` 放行（`isa.md` §4.8）。`reason` 是镜像 reason 表的下标，不是文本——渲染是宿主的事。
 
-`Program` **不是字段**，而是 `resume` 的参数。实例只拥有状态；宿主因此可以把「镜像 + 实例」并排持有，不需要 arena、`unsafe` 或 `Arc`（thumbv6m 没有 CAS）。
+`image` 是字段：一个 coroutine 就是一个可装载、可停止、可替换的运行时实例，不需要 arena、`unsafe` 或 `Arc`（thumbv6m 没有 CAS）。
 
 **内存账**（30 肌肉 / 8 浮点变量 / 4 整数变量）：寄存器 512 B + 变量 48 B + 命令 240 B + 掩码 16 B ≈ **816 B/实例**。
 
@@ -73,7 +77,7 @@ pub struct PendingInterrupt { pub reason: u32, pub pc: usize }
 
 **每实例 6 次分配是 v1 的取舍。** 单块 arena 是后续优化，接口不变。
 
-**`Program`** 是镜像的只读派生视图：`code: &[Insn]`、`sensor_f_count`、`sensor_i_count`、`muscle_count`、`var_f_count`、`var_i_count`、`hz`、`fuel`、`max_wait`。它不含任何运行期状态。
+**sensor 不存副本。** 后端快照属于 VM；`resume` 只接收一个只读 `SensorsView { f, i, muscles }`。`FSENSE` / `ISENSE` 通过 `image.plan()` 把镜像下标解析成 `Backend(k)`、`Muscle(k)`、`Dt` 或 `Tick`，因此不存在「fill 一份缓冲区」这一步。
 
 ### 2.1 寄存器与硬连零
 
@@ -110,23 +114,25 @@ pub enum Fault {
 ## 4. 执行循环
 
 ```rust
-impl Instance {
-    pub fn resume(&mut self, prog: &Program, sensors: &Sensors<'_>, now: u64) -> Step {
-        assert!(sensors.f.len() >= prog.sensor_f_count());   // 宿主违约，不是程序 bug
-        assert!(sensors.i.len() >= prog.sensor_i_count());
+impl Coroutine {
+    pub fn resume(&mut self, sensors: &SensorsView<'_>, now: u64, dt: f32) -> Step {
+        let (backend_f, backend_i) = self.image.plan().backend_counts();
+        assert!(sensors.f.len() >= backend_f);   // 宿主违约，不是程序 bug
+        assert!(sensors.i.len() >= backend_i);
+        assert!(sensors.muscles.len() >= self.image.muscles().len());
         match self.status {
             Status::Suspended => {}
             Status::Interrupted => return Step::Parked,      // 等宿主回答
             Status::Halted | Status::Faulted => return Step::Dead,
         }
 
-        let mut fuel = prog.fuel();             // 每次恢复重新装满（§7.1 按恢复计量）
+        let mut fuel = self.image.header().fuel;  // 每次恢复重新装满（§7.1 按恢复计量）
         loop {
             if fuel == 0 { return self.fault(Fault::FuelExhausted { pc: self.pc }); }
             fuel -= 1;
 
-            let insn = prog.code()[self.pc];
-            match self.exec(prog, insn, sensors, now) {
+            let insn = self.image.code()[self.pc];
+            match self.exec(insn, sensors, now, dt) {
                 Flow::Next         => self.pc += 1,
                 Flow::Jump(target) => self.pc = target,
                 Flow::Yield        => { self.pc += 1; self.status = Status::Suspended; return Step::Yielded; }
@@ -155,7 +161,7 @@ impl Instance {
 
 ### 4.1 索引检查策略（v1）
 
-**镜像派生的下标一律用安全索引**：`code[pc]`、`vars[m]`、`sensors.f[imm]`、`sensors.i[imm]`。
+**镜像派生的下标一律用安全索引**：`code[pc]`、`vars[m]`、`sensors.f[plan[imm]]`、`sensors.i[plan[imm]]`、`sensors.muscles[plan[imm]]`。
 
 理由：加载期已经保证这些下标合法，安全索引在这里的作用不是「防止程序越界」，而是**把「加载期的承诺被破坏」变成 panic 而不是 UB**。等实现稳定、测试矩阵齐备之后，换成 `unsafe { get_unchecked }` 是一处纯机械改动，不影响任何语义。
 

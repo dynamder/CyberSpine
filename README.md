@@ -20,7 +20,7 @@ through the rig's muscle and sensor names.
 The default run also demonstrates the interrupt boundary. At a junction with no
 marker the straight cell is a wall: the runner presses forward for a few ticks
 (only `bumps` grows), raises `INTR`, and a linked arbiter backs it off, waits,
-then loads a left/right image. The host loop is `cyberspine-host`, the same one
+then loads a left/right image. The VM loop is `cyberspine-vm`, the same one
 `cyinevm` uses.
 
 The same body ships three ways — linked, as a shared library, and as a process
@@ -60,10 +60,10 @@ cyinevm -i idle.csp -i walk.csp --ticks 300   # several images, one session
 
 `cyinevm` without `--backend` uses the built-in dummy body and prints a warning.
 `-i` may be repeated; the images load in argument order and share one clock and
-one body. An `INTR` in a program suspends that instance until the host answers;
-the built-in arbiter is `--on-interrupt stop` (unload it) or `continue`, and
+one body. An `INTR` in a program suspends that instance until the VM answers;
+the built-in arbiter is `--on-interrupt stop` (stop it) or `continue`, and
 `--interrupt dylib:…|rpc:…` replaces it with a plugin that may rule in several
-rounds, load or unload actions, or silence one. `--decisions <path>` records
+rounds, load or stop actions, or silence one. `--decisions <path>` records
 every ruling and `--replay <path>` re-runs from the record. The maze demo's
 default run is a two-round example of the same stream; see
 [`docs/interrupt.md`](docs/interrupt.md) §14.
@@ -81,7 +81,7 @@ cargo install --path crates/cyberspine-runtime
 A body — the thing being driven — is a Rust `Backend` implementation, and it can
 be packaged three ways:
 
-- **linked**: depend on the body's crate and hand it to `Host::new`; for
+- **linked**: depend on the body's crate and hand it to `Vm::start`; for
   `cyinevm` this is the `LinkedBody` type compiled into the binary.
 - **dynamic library**: build the body as a `cdylib` and load it at run time.
 - **RPC**: run the body in its own process and connect over TCP.

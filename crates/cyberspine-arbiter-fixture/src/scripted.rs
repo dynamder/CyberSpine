@@ -1,7 +1,8 @@
 //! A two-round arbiter that pins the stream contract across a boundary.
 
 use cyberspine_arbiter::{
-    Arbiter, ArbiterError, Batch, Decision, EventId, InterruptEvent, Ruling, Verdict,
+    Arbiter, ArbiterError, Batch, Decision, InstanceRef, InterruptEvent, Operation, Ruling,
+    TicketId,
 };
 
 /// The reason text that makes this fixture report a failure instead of ruling.
@@ -10,27 +11,29 @@ use cyberspine_arbiter::{
 /// the interrupt's reason is the only channel an image has.
 pub const FAILING_REASON: &str = "fail";
 
-/// Answers every event in two rounds: `Unfinished`, then `Finished(verdict)`.
+#[derive(Clone, Copy)]
+struct Pending {
+    ticket: TicketId,
+    instance: InstanceRef,
+}
+
+/// Answers every event in two rounds: `Unfinished`, then `Finished`.
 ///
 /// The second round is produced on a later `take`, so a test that only looks at
 /// one reply cannot mistake the stream for a single decision.
 pub struct Scripted {
-    verdict: Verdict,
-    fresh: Vec<EventId>,
-    answered: Vec<EventId>,
+    stop: bool,
+    fresh: Vec<Pending>,
+    answered: Vec<Pending>,
     failing: bool,
 }
 
 impl Scripted {
-    /// `config` selects the terminal verdict: `stop`, or anything else for
+    /// `config` selects the terminal round: `stop`, or anything else for
     /// `continue`.
     pub fn new(config: Option<&str>) -> Self {
-        let verdict = match config {
-            Some("stop") => Verdict::Stop,
-            _ => Verdict::Continue,
-        };
         Self {
-            verdict,
+            stop: config == Some("stop"),
             fresh: Vec::new(),
             answered: Vec::new(),
             failing: false,
@@ -44,7 +47,10 @@ impl Arbiter for Scripted {
             self.failing = true;
             return;
         }
-        self.fresh.push(event.event);
+        self.fresh.push(Pending {
+            ticket: event.ticket,
+            instance: event.instance,
+        });
     }
 
     fn take(&mut self, _now: u64) -> Batch {
@@ -58,19 +64,26 @@ impl Arbiter for Scripted {
 
         let mut decisions = Vec::new();
 
-        for event in self.answered.drain(..) {
+        for pending in self.answered.drain(..) {
+            let operations = if self.stop {
+                vec![Operation::Stop {
+                    instance: pending.instance,
+                }]
+            } else {
+                Vec::new()
+            };
             decisions.push(Decision {
-                event,
-                ruling: Ruling::finished(Vec::new(), self.verdict),
+                ticket: pending.ticket,
+                ruling: Ruling::finished(operations),
             });
         }
 
-        for event in self.fresh.drain(..) {
+        for pending in self.fresh.drain(..) {
             decisions.push(Decision {
-                event,
+                ticket: pending.ticket,
                 ruling: Ruling::unfinished("fixture", "first pass"),
             });
-            self.answered.push(event);
+            self.answered.push(pending);
         }
 
         Batch::from(decisions)

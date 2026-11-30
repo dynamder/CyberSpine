@@ -8,7 +8,7 @@
 use cyberspine_core::binfmt::image::SensorSource;
 use cyberspine_core::binfmt::load::VerifiedImage;
 use cyberspine_core::rig::{Name, Rig};
-use cyberspine_vm::{Backend, BackendError, DummyBackend, Host, RigPolicy, ShapeOnly};
+use cyberspine_vm::{Backend, BackendError, DummyBackend, RigPolicy, ShapeOnly};
 
 /// What a linked body tells the operator when it is selected without a spec.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -25,10 +25,6 @@ pub trait LinkedBody {
     const NOTICE: Notice;
 
     fn open(image: &VerifiedImage) -> Result<Self::Body, BackendError>;
-
-    fn host(body: Self::Body) -> Host<Self::Body, Self::Policy> {
-        Host::with_policy(body)
-    }
 }
 
 /// The official linked body: a zero body whose shape is read from the image.

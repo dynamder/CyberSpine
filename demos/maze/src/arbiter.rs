@@ -8,8 +8,7 @@
 use std::collections::VecDeque;
 
 use cyberspine_arbiter::{
-    Action, Arbiter, Batch, Completion, Decision, EventId, InstanceRef, InterruptEvent, Ruling,
-    Verdict,
+    Arbiter, Batch, Completion, Decision, InstanceRef, InterruptEvent, Operation, Ruling, TicketId,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -43,9 +42,9 @@ impl Turn {
 
 /// Backs the asker off, waits, then hands the body to a left/right image.
 pub struct Junction {
-    fresh: VecDeque<(EventId, u64, InstanceRef)>,
-    holding: VecDeque<(EventId, u64)>,
-    retire: VecDeque<EventId>,
+    fresh: VecDeque<(TicketId, u64, InstanceRef)>,
+    holding: VecDeque<(TicketId, u64, InstanceRef)>,
+    retire: VecDeque<(TicketId, InstanceRef)>,
     next: Turn,
 }
 
@@ -73,58 +72,61 @@ impl Arbiter for Junction {
             "maze.csa" | "maze_left.csa" | "maze_right.csa"
         ) {
             self.fresh
-                .push_back((event.event, event.tick, event.instance));
+                .push_back((event.ticket, event.tick, event.instance));
         } else {
-            self.retire.push_back(event.event);
+            self.retire.push_back((event.ticket, event.instance));
         }
     }
 
     fn take(&mut self, now: u64) -> Batch {
         let mut decisions = Vec::new();
 
-        for event in self.retire.drain(..) {
+        for (ticket, instance) in self.retire.drain(..) {
             decisions.push(Decision {
-                event,
-                ruling: finished("not the unsigned junction; stopping", Verdict::Stop),
+                ticket,
+                ruling: finished("not the unsigned junction; stopping", instance),
             });
         }
 
-        for (event, tick, instance) in self.fresh.drain(..) {
+        for (ticket, tick, instance) in self.fresh.drain(..) {
             decisions.push(Decision {
-                event,
+                ticket,
                 ruling: Ruling {
                     source: "junction".into(),
                     note: "the unsigned junction: backing off".into(),
-                    actions: vec![
-                        Action::Silence { instance },
-                        Action::Load {
+                    operations: vec![
+                        Operation::Silence { instance },
+                        Operation::Load {
                             action: "reverse.csa".into(),
                         },
                     ],
                     completion: Completion::Unfinished,
                 },
             });
-            self.holding.push_back((event, tick));
+            self.holding.push_back((ticket, tick, instance));
         }
 
         let mut keep = VecDeque::new();
-        for (event, tick) in self.holding.drain(..) {
+        for (ticket, tick, instance) in self.holding.drain(..) {
             if now > tick + 3 {
                 let turn = self.next;
                 self.next = turn.other();
                 decisions.push(Decision {
-                    event,
+                    ticket,
                     ruling: Ruling {
                         source: "junction".into(),
                         note: turn.note().into(),
-                        actions: vec![Action::Load {
-                            action: turn.action().into(),
-                        }],
-                        completion: Completion::Finished(Verdict::Stop),
+                        operations: vec![
+                            Operation::Load {
+                                action: turn.action().into(),
+                            },
+                            Operation::Stop { instance },
+                        ],
+                        completion: Completion::Finished,
                     },
                 });
             } else {
-                keep.push_back((event, tick));
+                keep.push_back((ticket, tick, instance));
             }
         }
         self.holding = keep;
@@ -133,11 +135,11 @@ impl Arbiter for Junction {
     }
 }
 
-fn finished(note: &str, verdict: Verdict) -> Ruling {
+fn finished(note: &str, instance: InstanceRef) -> Ruling {
     Ruling {
         source: "junction".into(),
         note: note.into(),
-        actions: Vec::new(),
-        completion: Completion::Finished(verdict),
+        operations: vec![Operation::Stop { instance }],
+        completion: Completion::Finished,
     }
 }

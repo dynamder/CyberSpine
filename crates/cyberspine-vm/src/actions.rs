@@ -13,8 +13,8 @@
 
 use std::path::PathBuf;
 
+use crate::io::{LoadFileError, read_image};
 use cyberspine_core::binfmt::load::VerifiedImage;
-use cyberspine_vm::io::{LoadFileError, read_image};
 
 /// What a host can load on an arbiter's behalf.
 pub trait ActionResolver {

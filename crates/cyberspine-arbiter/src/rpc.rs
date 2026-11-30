@@ -22,7 +22,7 @@ pub use cyberspine_plugin::rpc::TcpTransport;
 use crate::remote::{RemoteArbiter, Transport};
 use crate::server::Server;
 use crate::wire;
-use crate::{Arbiter, ArbiterError, Batch, Decision, InterruptEvent, Ruling, Verdict};
+use crate::{Arbiter, ArbiterError, Batch, Decision, InterruptEvent, Operation, Ruling};
 
 /// How long one exchange may take before the arbiter is declared gone.
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(5);
@@ -111,8 +111,10 @@ impl RpcArbiter {
 
     fn doom(&mut self, event: InterruptEvent) {
         self.doomed.push(Decision {
-            event: event.event,
-            ruling: Ruling::finished(Vec::new(), Verdict::Stop),
+            ticket: event.ticket,
+            ruling: Ruling::finished(vec![Operation::Stop {
+                instance: event.instance,
+            }]),
         });
     }
 }

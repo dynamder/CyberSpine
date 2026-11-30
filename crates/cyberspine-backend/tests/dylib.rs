@@ -18,14 +18,15 @@ use std::path::PathBuf;
 use cyberspine_backend::dylib;
 use cyberspine_rig::BoundFingerprint;
 use cyberspine_testkit as testkit;
-use cyberspine_vm::{Backend, Host, Shape};
+use cyberspine_vm::{Backend, Shape, Strict, Vm, VmConfig};
 
 fn fixture() -> PathBuf {
     testkit::fixture_library("cyberspine-backend-fixture")
 }
 
 /// Four ticks of a program that publishes both muscles every tick.
-fn trace<B: Backend>(host: Host<B>) -> Vec<Vec<Option<f32>>> {
+fn trace<B: Backend>(body: B) -> Vec<Vec<Option<f32>>> {
+    let rig = body::rig();
     let image = testkit::verified(testkit::action(
         vec![
             testkit::sense(1, 2),
@@ -36,10 +37,12 @@ fn trace<B: Backend>(host: Host<B>) -> Vec<Vec<Option<f32>>> {
             testkit::yield_(),
             testkit::jump(-7),
         ],
-        &body::rig(),
+        &rig,
     ));
 
-    let (mut session, _) = host.load(image).expect("the image fits the body");
+    let (mut session, _) = Vm::<_, Strict>::start(body, image, Box::default(), VmConfig::default())
+        .map_err(|(_, error)| error)
+        .expect("the image fits the body");
     session.set_tracing(true);
     for _ in 0..4 {
         session.tick().expect("the body answers");
@@ -77,10 +80,8 @@ fn a_library_declares_the_same_body_as_the_linked_type() {
 
 #[test]
 fn a_library_produces_the_same_trace_as_the_linked_body() {
-    let linked = trace(Host::new(body::Fixture::new()));
-    let loaded = trace(Host::new(
-        dylib::open(&fixture()).expect("the fixture loads"),
-    ));
+    let linked = trace(body::Fixture::new());
+    let loaded = trace(dylib::open(&fixture()).expect("the fixture loads"));
 
     assert_eq!(loaded, linked, "one body, two packagings, one trace");
     assert_eq!(
@@ -125,9 +126,10 @@ fn the_panic_fixture_is_the_body_its_manifest_describes() {
 fn a_panicking_body_returns_a_status_instead_of_unwinding_into_the_host() {
     let loaded = dylib::open(&panic_fixture()).expect("the fixture introduces itself");
     let image = testkit::verified(testkit::action(Vec::new(), &panic_body::rig()));
-    let (mut session, _) = Host::new(loaded)
-        .load(image)
-        .expect("the image fits the body");
+    let (mut session, _) =
+        Vm::<_, Strict>::start(loaded, image, Box::default(), VmConfig::default())
+            .map_err(|(_, error)| error)
+            .expect("the image fits the body");
 
     let error = session
         .tick()

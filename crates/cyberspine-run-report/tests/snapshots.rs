@@ -8,10 +8,10 @@
 //! The diagnostic shape is pinned in `cyberspine-report`; this crate renders
 //! the other two records.
 
-use cyberspine_arbiter::EventId;
+use cyberspine_arbiter::TicketId;
 use cyberspine_diag::{Cause, Code};
-use cyberspine_host::Report;
 use cyberspine_run_report::{Format, InstanceReport, Outcome, Renderer, RunReport};
+use cyberspine_vm::Report;
 
 fn run_json(report: &RunReport) -> String {
     let mut out = Vec::new();
@@ -86,18 +86,18 @@ fn an_environment_failure_reports_the_same_shape() {
 
 #[test]
 fn the_event_stream_is_one_object_per_line() {
-    let event = EventId::new(7);
+    let ticket = TicketId::new(7);
     let reports = [
-        Report::Unknown { event },
+        Report::Unknown { ticket },
         Report::Action {
-            event,
+            ticket,
             message: "loaded `next.csp`".into(),
         },
         Report::Carry {
-            event,
+            ticket,
             message: "the ticket was stale".into(),
         },
-        Report::Verdict {
+        Report::Settlement {
             message: "continue".into(),
         },
         Report::Failed {
