@@ -76,15 +76,24 @@ impl Names {
 
     /// Append `text` and return its handle.
     ///
-    /// Infallible: the caller decides what a legal name is (§9.2 M1 for the
-    /// loader, [`Name`] for a builder).
+    /// The caller decides what a legal name is (§9.2 M1 for the loader, [`Name`]
+    /// for a builder); this only refuses a name the format cannot address.
+    ///
+    /// # Panics
+    ///
+    /// If the arena or the name does not fit the format's 32-bit fields. Both
+    /// bounds are far above [`MAX_IMAGE_LEN`], so reaching one is a builder bug.
     pub fn push(&mut self, text: &str) -> NameRef {
-        let start = self.bytes.len() as u32;
+        let start = u32::try_from(self.bytes.len())
+            .unwrap_or_else(|_| panic!("the name arena exceeds the format's 32-bit offset"));
         self.bytes.extend_from_slice(text.as_bytes());
-        NameRef {
-            start,
-            len: text.len() as u32,
-        }
+        let len = u32::try_from(text.len()).unwrap_or_else(|_| {
+            panic!(
+                "a name of {} bytes exceeds the format's 32-bit length",
+                text.len()
+            )
+        });
+        NameRef { start, len }
     }
 
     /// The text a handle names.
@@ -140,11 +149,24 @@ pub const FORMAT_PATCH: u8 = 0;
 
 const MAJOR_SHIFT: u32 = 11;
 const MINOR_SHIFT: u32 = 6;
+const MAJOR_MAX: u8 = 0b0001_1111;
+const MINOR_MAX: u8 = 0b0001_1111;
 const PATCH_BITS: u16 = 0b0011_1111;
 
 /// Pack `major.minor.patch` into the `u16` the fixed header carries (§4).
+///
+/// # Panics
+///
+/// If a field does not fit its bits (`5/5/6`). Masking instead would silently
+/// turn `pack_version(0, 32, 0)` into major 1 — a different format version.
 pub const fn pack_version(major: u8, minor: u8, patch: u8) -> u16 {
-    ((major as u16) << MAJOR_SHIFT) | ((minor as u16) << MINOR_SHIFT) | (patch as u16 & PATCH_BITS)
+    assert!(major <= MAJOR_MAX, "format major does not fit in five bits");
+    assert!(minor <= MINOR_MAX, "format minor does not fit in five bits");
+    assert!(
+        patch as u16 <= PATCH_BITS,
+        "format patch does not fit in six bits"
+    );
+    ((major as u16) << MAJOR_SHIFT) | ((minor as u16) << MINOR_SHIFT) | patch as u16
 }
 
 pub const FORMAT_VERSION: u16 = pack_version(FORMAT_MAJOR, FORMAT_MINOR, FORMAT_PATCH);
@@ -153,7 +175,7 @@ pub const FORMAT_VERSION: u16 = pack_version(FORMAT_MAJOR, FORMAT_MINOR, FORMAT_
 pub const fn format_parts(version: u16) -> (u8, u8, u8) {
     (
         (version >> MAJOR_SHIFT) as u8,
-        ((version >> MINOR_SHIFT) & 0b0001_1111) as u8,
+        ((version >> MINOR_SHIFT) & MINOR_MAX as u16) as u8,
         (version & PATCH_BITS) as u8,
     )
 }

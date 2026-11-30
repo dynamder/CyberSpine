@@ -16,7 +16,7 @@ qemu-system-arm -M mps2-an386 -cpu cortex-m4 \
     -nographic -kernel target/thumbv7em-none-eabihf/release/cyberspine-firmware
 ```
 
-A passing run prints six `ok:` lines and exits 0. A failing assertion panics,
+A passing run prints seven `ok:` lines and exits 0. A failing assertion panics,
 prints its source location, and exits 1, so CI can run this unchanged.
 
 ## What runs on the device
@@ -24,6 +24,7 @@ prints its source location, and exits 1, so CI can run this unchanged.
 | check | covers |
 |---|---|
 | `loader` | `Image::from_bytes` over a real `.csp`, blake3 included |
+| `allocator` | a 64-byte-aligned allocation really is 64-byte aligned |
 | `arithmetic` | `FADD`/`FMUL`/`FSQRT`/`FTOI`/`FSIN`/`FFRAC`, bit-exact |
 | `control` | a backward `IJNZ` counted loop |
 | `commands` | `FEXCITE` + `FLUSH` read back through `published` |
@@ -31,8 +32,8 @@ prints its source location, and exits 1, so CI can run this unchanged.
 | `fuel` | exhaustion faults at the pc that did not execute |
 
 `sqrt(2)` is asserted as the exact bit pattern `0x3FB504F3` on both the host and
-the device, and `FFRAC(-1e-30)` as `next_down(1.0)`: the determinism contract is
-checked across architectures, not just argued.
+the device, `sin(1.5)` as `0x3F7F5BD5`, and `FFRAC(-1e-30)` as `next_down(1.0)`:
+the determinism contract is checked across architectures, not just argued.
 
 ## Notes
 

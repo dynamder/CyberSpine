@@ -988,7 +988,38 @@ fn check_code(image: &Image) -> Result<(), LoadError> {
                 }
             }
 
-            _ => {}
+            // Every other opcode either has no immediate that needs a table
+            // bound or uses it as bits (`F32`/`I32`). Listing them explicitly
+            // keeps a new indexed instruction from compiling its way past this
+            // check and panicking in the interpreter instead.
+            OpCode::Fmovi
+            | OpCode::Imovi
+            | OpCode::Fmov
+            | OpCode::Imov
+            | OpCode::Fadd
+            | OpCode::Fsub
+            | OpCode::Fmul
+            | OpCode::Fdiv
+            | OpCode::Fmin
+            | OpCode::Fmax
+            | OpCode::Fneg
+            | OpCode::Fabs
+            | OpCode::Fsqrt
+            | OpCode::Fsin
+            | OpCode::Fcos
+            | OpCode::Ffrac
+            | OpCode::Fmadd
+            | OpCode::Flerp
+            | OpCode::Fclamp
+            | OpCode::Iadd
+            | OpCode::Isub
+            | OpCode::Imul
+            | OpCode::Itof
+            | OpCode::Ftoi
+            | OpCode::Yield
+            | OpCode::Halt
+            | OpCode::Nop
+            | OpCode::Flush => {}
         }
     }
 

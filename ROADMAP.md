@@ -28,16 +28,16 @@
 
 顺序：先闭环，再扩面。H0、H1 与具体游戏无关；H2 才需要选定身体。
 
-### H0 迭代回路 ⬜ 0.5–1 周
+### H0 迭代回路 ✅ 0.5–1 周
 
-缺源行与机器可读结果：csa 只能盲写。
+源行、机器可读结果与助记符前缀规则都已交付；下一站是 H1。
 
 | 编号 | 交付 | 验收 |
 |---|---|---|
 | R0.1 ✅ | `cyinea` 默认产出 debug 构建：镜像尾部内嵌调试段（`flags` bit 0，标签表 + `pc → 行:列`）；`--strip` 产出 release 构建 | debug / release 执行一致，哈希不同；`--strip` 的字节等于 release |
 | R0.2 ✅ | `cyinevm` 在 fault 与 `INTR` 事件中渲染 `file:line:col`；`--trace` 是冻结的观察格式，不动 | 测试钉住 `(probe.csa:8:5)` 形式的输出 |
 | R0.3 ✅ | `cyinevm --report json`：终态（`budget`/`halted`/`stopped`/`faulted`/`environment`）、tick 数、实例列表；诊断统一 `--json`（stderr JSONL），退出码分 `3/4/5` | 端到端用例钉住两条记录与三个退出码 |
-| R0.4 | 助记符前缀一致性进 `cyinea`（[`isa.md`](docs/isa.md) §11） | 违反规则的镜像被拒绝 |
+| R0.4 ✅ | 助记符前缀一致性由 `crates/cyberspine-isa/tests/mnemonics.rs` 钉住（[`isa.md`](docs/isa.md) §11） | 违反规则的助记符让测试失败；7 条无前缀例外逐条核对 |
 
 依赖：无。格式定在 [`binfmt.md`](docs/binfmt.md) §6.7。
 
@@ -141,3 +141,4 @@ R1.3 改动 arbiter 线格式：升 `ABI_VERSION`，或引入 v2 帧。
 - 2026-11-24：镜像写入路径补齐三条：`write_image` 拒绝超过 4 MiB 的产物，`verify` 先校验 debug 段再编码（短行表返回错误而非 panic），debug 标签名与 source 一样拒绝 NUL。
 - 2026-11-24：body 的 `Failure` 消息按帧上限截断；RPC 服务对每个请求做 `catch_unwind`，把 body panic 变成 `PANIC` Failure，连接与后续请求继续。
 - 2026-11-24：PR CI 覆盖 firmware 与 fuzz workspace 的 fmt/clippy/编译；xtask 的构建/检查调用带 `--locked`（`fmt` 除外）；maze 二进制补上 `finish` 的 0/1 与 `dylib:self` 测试；`assemble_unwind` 记录到 panic 时在退出返回非零。
+- 2026-11-30：v0.1 收口：R0.4 由 `tests/mnemonics.rs` 钉住助记符前缀规则；#23 的三处扩展陷阱改成编译期/构造期拒绝；#25 收尾（`Unload` 自指被宿主拒绝，`cyinea --json` 帮助文案改为 stderr，快照随之更新）；#26 的 bump 分配器按绝对地址对齐并用 CAS 推进，`FSIN` 改为精确位断言，固件增加 `allocator` 检查。
