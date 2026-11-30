@@ -5,7 +5,7 @@
 //! panic and nothing earlier.
 
 use cyberspine_rig::{BoundFingerprint, Name, Rig};
-use cyberspine_vm::{Backend, BackendError, Shape, Snapshot};
+use cyberspine_runtime::{Backend, BackendError, Shape, Snapshot};
 
 pub const RIG_JSON: &str = include_str!("../panic.rig.json");
 

@@ -6,8 +6,8 @@ use cyberspine_demo_maze::{
     render::{self, Charset, Style},
 };
 use cyberspine_demo_maze_world::{DEFAULT_LAYOUT, MazeBackend};
-use cyberspine_vm::Report;
-use cyberspine_vm::{LoadError, Strict, Vm, VmConfig};
+use cyberspine_runtime::Report;
+use cyberspine_runtime::{LoadError, Runtime, RuntimeConfig, Strict};
 
 #[test]
 fn the_clock_comes_from_the_image() {
@@ -23,11 +23,11 @@ fn the_assembled_bytes_load_and_run() {
         .to_bytes();
     let loaded = VerifiedImage::from_bytes(&bytes).expect("the assembler's own output loads");
 
-    Vm::<_, Strict>::start(
+    Runtime::<_, Strict>::start(
         MazeBackend::new(),
         loaded,
         Box::default(),
-        VmConfig::default(),
+        RuntimeConfig::default(),
     )
     .map_err(|(_, error)| error)
     .expect("the demo backend implements the rig the image declares");
@@ -108,7 +108,7 @@ fn the_ruling_log_sits_below_the_board_without_moving_it() {
 #[test]
 fn a_silent_finish_does_not_become_a_ruling_line() {
     use cyberspine_arbiter::{Completion, TicketId};
-    use cyberspine_vm::Report;
+    use cyberspine_runtime::Report;
 
     let silent = Report::Finished {
         ticket: TicketId::new(0),

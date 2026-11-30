@@ -3,7 +3,7 @@
 //!
 //! This crate is the **portable half**: it is `#![no_std]` unconditionally and
 //! needs only `alloc`. Everything that requires an operating system — files,
-//! dynamic libraries, sockets — lives in the `cyberspine-vm` platform layer.
+//! dynamic libraries, sockets — lives in the `cyberspine-runtime` platform layer.
 //!
 //! The normative documents live in `docs/`:
 //!

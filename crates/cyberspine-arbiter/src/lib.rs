@@ -18,7 +18,7 @@
 //! cannot read or write an instance directly.
 //!
 //! Three packagings share this one trait, the same way bodies share
-//! `cyberspine_vm::Backend`: linked (implement it), dynamic library, and remote.
+//! `cyberspine_runtime::Backend`: linked (implement it), dynamic library, and remote.
 //! A body and an arbiter differ in what they answer, not in how they are loaded.
 
 use core::fmt;

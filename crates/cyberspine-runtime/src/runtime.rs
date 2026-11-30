@@ -1,4 +1,4 @@
-//! The top-level VM: body, scheduler, arbitration and records.
+//! The top-level runtime: body, scheduler, arbitration and records.
 
 use core::marker::PhantomData;
 
@@ -17,7 +17,7 @@ use crate::report::Report;
 use crate::scheduler::{FaultRecord, Scheduler, TraceIter};
 
 /// A backend and the policy its images will be admitted under.
-pub struct Vm<B: Backend, P: RigPolicy = Strict> {
+pub struct Runtime<B: Backend, P: RigPolicy = Strict> {
     body: B,
     snapshot: SnapshotBuffers,
     scheduler: Scheduler,
@@ -31,9 +31,9 @@ pub struct Vm<B: Backend, P: RigPolicy = Strict> {
     _policy: PhantomData<P>,
 }
 
-impl<B: Backend, P: RigPolicy> core::fmt::Debug for Vm<B, P> {
+impl<B: Backend, P: RigPolicy> core::fmt::Debug for Runtime<B, P> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.debug_struct("Vm")
+        f.debug_struct("Runtime")
             .field("hz", &self.scheduler.hz())
             .field("now", &self.scheduler.now())
             .field("instances", &self.scheduler.coroutines().len())
@@ -71,13 +71,13 @@ impl SnapshotBuffers {
 }
 
 /// What a fresh VM is built with.
-pub struct VmConfig {
+pub struct RuntimeConfig {
     pub resolver: Option<Box<dyn ActionResolver>>,
     pub decisions: Option<Log>,
     pub fallback: Fallback,
 }
 
-impl Default for VmConfig {
+impl Default for RuntimeConfig {
     fn default() -> Self {
         Self {
             resolver: None,
@@ -103,7 +103,7 @@ impl ArbiterSlot {
     }
 }
 
-impl<B: Backend, P: RigPolicy> Vm<B, P> {
+impl<B: Backend, P: RigPolicy> Runtime<B, P> {
     /// Build a VM around the first image and return its instance id.
     ///
     /// On failure the body comes back untouched: the image was wrong, the body
@@ -112,7 +112,7 @@ impl<B: Backend, P: RigPolicy> Vm<B, P> {
         body: B,
         image: VerifiedImage,
         action: Box<str>,
-        config: VmConfig,
+        config: RuntimeConfig,
     ) -> Result<(Self, InstanceId), (B, LoadError)> {
         let shape = body.shape();
         let hz = image.header().hz;
@@ -187,7 +187,7 @@ impl<B: Backend, P: RigPolicy> Vm<B, P> {
     }
 
     /// One tick: sample, resume, merge, commit, step, end, poll, apply, record.
-    pub fn tick(&mut self) -> Result<Vec<Report>, VmError> {
+    pub fn tick(&mut self) -> Result<Vec<Report>, RuntimeError> {
         self.body.sample(&mut self.snapshot.snapshot())?;
 
         let parked = self.scheduler.resume(&self.snapshot.view());
@@ -217,7 +217,7 @@ impl<B: Backend, P: RigPolicy> Vm<B, P> {
     }
 
     /// Consume wall-clock seconds and run the whole ticks they contain.
-    pub fn advance(&mut self, seconds: f64) -> Result<Vec<Report>, VmError> {
+    pub fn advance(&mut self, seconds: f64) -> Result<Vec<Report>, RuntimeError> {
         self.accumulator += seconds.max(0.0);
         let dt = f64::from(self.scheduler.dt());
         let mut ticks = 0;
@@ -415,7 +415,7 @@ impl<B: Backend, P: RigPolicy> Vm<B, P> {
 
 /// Why a tick could not complete.
 #[derive(Debug, thiserror::Error)]
-pub enum VmError {
+pub enum RuntimeError {
     #[error(transparent)]
     Backend(#[from] BackendError),
     #[error(transparent)]
@@ -476,7 +476,7 @@ pub enum LoadError {
         backend: BoundFingerprint,
     },
     #[error(
-        "the image carries no rig fingerprint; load it with a permissive VM (`Vm<_, Permissive>`) to run it anyway"
+        "the image carries no rig fingerprint; load it with a permissive VM (`Runtime<_, Permissive>`) to run it anyway"
     )]
     Unbound,
     #[error("the image's {table} table has {declared} entries, the backend reports {host}")]

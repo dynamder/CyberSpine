@@ -8,7 +8,7 @@ use cyberspine_backend::wire::{self, Ack, Commit, Failure, Kind, SampleReply, We
 use cyberspine_backend::{RemoteBody, Transport};
 use cyberspine_manifest::from_json;
 use cyberspine_rig::BoundFingerprint;
-use cyberspine_vm::{Backend, BackendError, Shape, Snapshot};
+use cyberspine_runtime::{Backend, BackendError, Shape, Snapshot};
 
 const RIG: &str = r#"{"rig":{"name":"probe","version":1},"muscles":["left","right"],"sensors_f":["load"],"sensors_i":["mode"]}"#;
 

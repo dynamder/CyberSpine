@@ -1,21 +1,38 @@
-//! The `cyinevm` runtime: open a body, load an image and tick them together.
+//! The **platform layer**: the body, the scheduler and the host-side loop.
 //!
-//! A linked body is a type-level choice (`linked::LinkedBody`); an external body
-//! is a run-time choice (`BackendSpec`). The two paths meet at `Session`, which
-//! is why the ticking code is generic over `Backend` and `RigPolicy` rather than
-//! taking a boxed body.
+//! `cyberspine-core` is `#![no_std]` and cannot open a file, spawn anything, or
+//! name `std` at all. This crate is the other side of that line: it reads `.csp`
+//! images from disk, drives a [`Backend`], and owns the tickets an arbiter
+//! answers.
 //!
-//! The VM lives in [`cyberspine_vm`]; this crate is the CLI around it.
+//! [`Runtime`] is the only public way to load or stop an instance. A [`Scheduler`]
+//! only schedules coroutines that already exist; the runtime turns arbiter
+//! rulings into effects and applies them.
 
-pub mod cli;
-pub mod linked;
-pub mod run;
-mod trace;
+pub mod actions;
+pub mod backend;
+pub mod decisions;
+pub mod dummy;
+mod id;
+pub mod io;
+pub mod notice;
+pub mod records;
+pub mod report;
+pub mod runtime;
+pub mod scheduler;
 
-pub use cli::{Args, ReportFormat};
-pub use cyberspine_core::binfmt::load::VerifiedImage;
-pub use cyberspine_vm::{
-    ActionDirectory, ActionError, ActionResolver, Log, LogError, Record, Replay, Report,
+mod arbitration;
+
+pub use actions::{ActionDirectory, ActionError, ActionResolver};
+pub use backend::{Backend, BackendError, Shape, Snapshot};
+pub use cyberspine_core::exec::{Coroutine, Fault, InstanceId};
+pub use decisions::{Log, LogError, Record, Replay, ReplayReport};
+pub use dummy::{Call, DummyBackend};
+pub use notice::into_diagnostic;
+pub use records::{DecisionRecord, LoadLedger, Loaded, Records};
+pub use report::{Report, RoundTrace};
+pub use runtime::{
+    ArbiterSlot, Fallback, LoadError, Permissive, RigPolicy, Runtime, RuntimeConfig, RuntimeError,
+    ShapeOnly, Strict,
 };
-pub use linked::{LinkedBody, Notice, Official};
-pub use run::{Error, Feature, OnInterrupt, Options, RunMode, Stop, run_external, run_linked};
+pub use scheduler::{DEFAULT_TRACE_CAPACITY, FaultRecord, Parked, Scheduler, TickRef, TraceIter};

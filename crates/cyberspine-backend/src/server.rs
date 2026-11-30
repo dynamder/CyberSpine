@@ -13,7 +13,7 @@ use serde::Serialize;
 
 use cyberspine_manifest::from_json;
 use cyberspine_rig::BoundFingerprint;
-use cyberspine_vm::{Backend, BackendError, Shape, Snapshot};
+use cyberspine_runtime::{Backend, BackendError, Shape, Snapshot};
 
 pub use cyberspine_plugin::server::{Connection, Serve, panic_message};
 

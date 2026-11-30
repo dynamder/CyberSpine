@@ -1,5 +1,5 @@
 ---
-source: crates/cyberspine-runtime/tests/cli.rs
+source: crates/cyberspine-vm/tests/cli.rs
 expression: help
 ---
 Run .csp images against a body

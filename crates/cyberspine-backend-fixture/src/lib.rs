@@ -1,6 +1,6 @@
 //! The dynamic-library packaging of [`body::Fixture`].
 //!
-//! The body itself is an ordinary [`Backend`](cyberspine_vm::Backend); the macro
+//! The body itself is an ordinary [`Backend`](cyberspine_runtime::Backend); the macro
 //! is the whole difference between this crate and a linked one.
 
 pub mod body;

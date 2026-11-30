@@ -15,7 +15,7 @@ pub use run::{InstanceReport, Outcome, RunReport};
 use std::io::{self, Write};
 
 use cyberspine_diag::{Diagnostic, Diagnostics};
-use cyberspine_vm::Report;
+use cyberspine_runtime::Report;
 
 /// Renders everything `cyinevm` writes through one format and one set of
 /// remembered sources.

@@ -1,38 +1,19 @@
-//! The **platform layer**: the body, the scheduler and the host-side loop.
+//! The `cyinevm` CLI: open a body, load an image and tick them together.
 //!
-//! `cyberspine-core` is `#![no_std]` and cannot open a file, spawn anything, or
-//! name `std` at all. This crate is the other side of that line: it reads `.csp`
-//! images from disk, drives a [`Backend`], and owns the tickets an arbiter
-//! answers.
+//! A linked body is a type-level choice (`linked::LinkedBody`); an external body
+//! is a run-time choice (`BackendSpec`). Both paths meet in `run::run_session`,
+//! which is why the ticking code is generic over `Backend` and `RigPolicy`
+//! rather than taking a boxed body.
 //!
-//! [`Vm`] is the only public way to load or stop an instance. A [`Scheduler`]
-//! only schedules coroutines that already exist; the VM turns arbiter rulings
-//! into effects and applies them.
+//! The runtime lives in [`cyberspine_runtime`]; this crate is the process
+//! around it.
 
-pub mod actions;
-pub mod backend;
-pub mod decisions;
-pub mod dummy;
-mod id;
-pub mod io;
-pub mod notice;
-pub mod records;
-pub mod report;
-pub mod scheduler;
-pub mod vm;
+pub mod cli;
+pub mod linked;
+pub mod run;
+mod trace;
 
-mod arbitration;
-
-pub use actions::{ActionDirectory, ActionError, ActionResolver};
-pub use backend::{Backend, BackendError, Shape, Snapshot};
-pub use cyberspine_core::exec::{Coroutine, Fault, InstanceId};
-pub use decisions::{Log, LogError, Record, Replay, ReplayReport};
-pub use dummy::{Call, DummyBackend};
-pub use notice::into_diagnostic;
-pub use records::{DecisionRecord, LoadLedger, Loaded, Records};
-pub use report::{Report, RoundTrace};
-pub use scheduler::{DEFAULT_TRACE_CAPACITY, FaultRecord, Parked, Scheduler, TickRef, TraceIter};
-pub use vm::{
-    ArbiterSlot, Fallback, LoadError, Permissive, RigPolicy, ShapeOnly, Strict, Vm, VmConfig,
-    VmError,
-};
+pub use cli::{Args, ReportFormat};
+pub use cyberspine_core::binfmt::load::VerifiedImage;
+pub use linked::{LinkedBody, Notice, Official};
+pub use run::{Error, Feature, OnInterrupt, Options, RunMode, Stop, run_external, run_linked};

@@ -2,7 +2,7 @@ use std::io::{self, Write};
 
 use cyberspine_arbiter::{Completion, Operation};
 use cyberspine_report::AnchorJson;
-use cyberspine_vm::{Report, RoundTrace};
+use cyberspine_runtime::{Report, RoundTrace};
 use serde::Serialize;
 
 /// The interrupt/ruling stream as it happens.

@@ -151,7 +151,7 @@ jobs:
 
       - run: |
           cargo run --locked -p cyberspine-asm -- -a demos/maze/maze.csa -o target/maze.csp
-          cargo run --locked -p cyberspine-runtime -- -i target/maze.csp --ticks 5 --unpaced
+          cargo run --locked -p cyberspine-vm -- -i target/maze.csp --ticks 5 --unpaced
 
   # The `rust-version` every manifest declares, checked against a real compiler
   # instead of trusted. The `+` overrides `rust-toolchain.toml`, which pins the

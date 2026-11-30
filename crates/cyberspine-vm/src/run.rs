@@ -13,11 +13,11 @@ use cyberspine_backend::BackendSpec;
 use cyberspine_core::binfmt::load::VerifiedImage;
 use cyberspine_diag::{Anchor, Code, Diagnostic, Diagnostics, Site, exit};
 use cyberspine_run_report::{InstanceReport, Outcome, RunReport};
-use cyberspine_vm::io::{LoadFileError, read_image};
-use cyberspine_vm::{
+use cyberspine_runtime::io::{LoadFileError, read_image};
+use cyberspine_runtime::{
     ActionDirectory, ActionError, ActionResolver, ArbiterSlot, Backend, BackendError, Fallback,
-    LoadError, Log, LogError, Replay, Report, RigPolicy, Strict, Vm, VmConfig, VmError,
-    into_diagnostic,
+    LoadError, Log, LogError, Replay, Report, RigPolicy, Runtime, RuntimeConfig, RuntimeError,
+    Strict, into_diagnostic,
 };
 use thiserror::Error;
 
@@ -105,7 +105,7 @@ pub enum Error {
     Faulted(Vec<Diagnostic>),
     #[error(
         "this `cyinevm` was built without the `{feature}` feature, so it cannot {action}\n\
-         help: rebuild with `cargo build -p cyberspine-runtime --features {feature}`"
+         help: rebuild with `cargo build -p cyberspine-vm --features {feature}`"
     )]
     MissingFeature {
         feature: Feature,
@@ -139,11 +139,11 @@ impl From<LogError> for Error {
     }
 }
 
-impl From<VmError> for Error {
-    fn from(source: VmError) -> Self {
+impl From<RuntimeError> for Error {
+    fn from(source: RuntimeError) -> Self {
         match source {
-            VmError::Backend(error) => Self::Backend(error),
-            VmError::Decisions(error) => Self::from(error),
+            RuntimeError::Backend(error) => Self::Backend(error),
+            RuntimeError::Decisions(error) => Self::from(error),
         }
     }
 }
@@ -193,9 +193,9 @@ impl Error {
             Self::Image { path, source } => {
                 vec![source.diagnostic(&path.display().to_string())]
             }
-            Self::Load { path, source } => vec![
-                Diagnostic::of(source).at(Anchor::whole(path.display().to_string())),
-            ],
+            Self::Load { path, source } => {
+                vec![Diagnostic::of(source).at(Anchor::whole(path.display().to_string()))]
+            }
             Self::Backend(error) => vec![Diagnostic::from(error.cause().clone())],
             Self::MissingFeature { feature, action } => vec![
                 Diagnostic::error(
@@ -203,7 +203,7 @@ impl Error {
                     format!("this `cyinevm` was built without the `{feature}` feature"),
                 )
                 .with_help(format!(
-                    "rebuild with `cargo build -p cyberspine-runtime --features {feature}` to {action}"
+                    "rebuild with `cargo build -p cyberspine-vm --features {feature}` to {action}"
                 )),
             ],
             Self::Trace(error) => vec![
@@ -217,7 +217,10 @@ impl Error {
             Self::Arbiter(error) => vec![Diagnostic::from(error.cause().clone())],
             Self::Actions(error) => vec![Diagnostic::error(RT_ACTIONS, error.to_string())],
             Self::Decisions { source, run } => {
-                let mut items = run.as_ref().map(|run| run.diagnostics()).unwrap_or_default();
+                let mut items = run
+                    .as_ref()
+                    .map(|run| run.diagnostics())
+                    .unwrap_or_default();
                 items.push(Diagnostic::error(RT_DECISIONS, source.to_string()));
                 items
             }
@@ -259,7 +262,7 @@ pub fn run_linked<L: LinkedBody>(
     })();
 
     match opened {
-        Ok(vm) => run_session(vm, options, sink, on_event),
+        Ok(runtime) => run_session(runtime, options, sink, on_event),
         Err(error) => failed(error),
     }
 }
@@ -284,7 +287,7 @@ pub fn run_external(
     })();
 
     match opened {
-        Ok(vm) => run_session(vm, options, sink, on_event),
+        Ok(runtime) => run_session(runtime, options, sink, on_event),
         Err(error) => failed(error),
     }
 }
@@ -358,13 +361,17 @@ fn same_inode(_: &std::path::Path, _: &std::path::Path) -> bool {
 }
 
 /// Load every image after the first one into the VM.
-fn load_rest<B: Backend, P: RigPolicy>(vm: &mut Vm<B, P>, paths: &[PathBuf]) -> Result<(), Error> {
+fn load_rest<B: Backend, P: RigPolicy>(
+    runtime: &mut Runtime<B, P>,
+    paths: &[PathBuf],
+) -> Result<(), Error> {
     for path in paths {
         let image = read_image(path).map_err(|source| Error::Image {
             path: path.clone(),
             source,
         })?;
-        vm.load(image, path.display().to_string().into_boxed_str())
+        runtime
+            .load(image, path.display().to_string().into_boxed_str())
             .map_err(|source| Error::Load {
                 path: path.clone(),
                 source,
@@ -380,13 +387,13 @@ fn open_run<B: Backend, P: RigPolicy>(
     image: VerifiedImage,
     rest: &[PathBuf],
     options: &Options,
-) -> Result<Vm<B, P>, Error> {
-    let config = VmConfig {
+) -> Result<Runtime<B, P>, Error> {
+    let config = RuntimeConfig {
         resolver: open_actions(options)?,
         decisions: open_decisions(options)?,
         fallback: fallback(options.on_interrupt),
     };
-    let (mut vm, _) = Vm::start(
+    let (mut runtime, _) = Runtime::start(
         body,
         image,
         first.display().to_string().into_boxed_str(),
@@ -396,8 +403,8 @@ fn open_run<B: Backend, P: RigPolicy>(
         path: first.to_path_buf(),
         source,
     })?;
-    load_rest(&mut vm, rest)?;
-    Ok(vm)
+    load_rest(&mut runtime, rest)?;
+    Ok(runtime)
 }
 
 fn open_external(spec: &BackendSpec) -> Result<Box<dyn Backend>, Error> {
@@ -425,12 +432,12 @@ fn require(feature: Feature) -> Result<(), Error> {
 
 /// Drive the VM, then describe what happened.
 fn run_session<B: Backend, P: RigPolicy>(
-    mut vm: Vm<B, P>,
+    mut runtime: Runtime<B, P>,
     options: &Options,
     sink: &mut Diagnostics,
     on_event: &mut dyn FnMut(&Report),
 ) -> (RunReport, Option<Error>) {
-    let result = run_loop(&mut vm, options, sink, on_event);
+    let result = run_loop(&mut runtime, options, sink, on_event);
 
     let outcome = match &result {
         Ok(ending) => match ending {
@@ -443,10 +450,10 @@ fn run_session<B: Backend, P: RigPolicy>(
 
     let report = RunReport {
         outcome,
-        ticks: vm.now(),
-        dt: vm.dt(),
-        overruns: vm.overruns(),
-        instances: vm
+        ticks: runtime.now(),
+        dt: runtime.dt(),
+        overruns: runtime.overruns(),
+        instances: runtime
             .loaded()
             .iter()
             .map(|loaded| InstanceReport {
@@ -460,7 +467,7 @@ fn run_session<B: Backend, P: RigPolicy>(
     // An arbiter that died mid-run leaves every later interrupt on the fallback,
     // so the run is not the one that was asked for. The rest of the VM still
     // finishes; the exit code says what happened.
-    let result = match (result, vm.take_failure()) {
+    let result = match (result, runtime.take_failure()) {
         (Ok(_), Some(error)) => Err(Error::Arbiter(error)),
         (result, _) => result,
     };
@@ -468,12 +475,12 @@ fn run_session<B: Backend, P: RigPolicy>(
     // "Rounds were never applied" is only noise when the run did not end on its
     // own terms: a replay cut short by Ctrl-C or by a fault did not diverge.
     if matches!(result, Ok(Ending::Budget | Ending::Halted)) {
-        for notice in vm.take_notices() {
+        for notice in runtime.take_notices() {
             sink.push(into_diagnostic(notice));
         }
     }
 
-    match vm.finish() {
+    match runtime.finish() {
         Ok(()) => (report, result.err()),
         Err(source) => (
             report,
@@ -498,24 +505,24 @@ enum Ending {
 }
 
 fn run_loop<B: Backend, P: RigPolicy>(
-    vm: &mut Vm<B, P>,
+    runtime: &mut Runtime<B, P>,
     options: &Options,
     sink: &mut Diagnostics,
     on_event: &mut dyn FnMut(&Report),
 ) -> Result<Ending, Error> {
     if !options.quiet {
-        let shape = vm.shape();
+        let shape = runtime.shape();
         eprintln!(
             "body: {} muscle(s), {} float sensor(s), {} integer sensor(s)",
             shape.muscles, shape.sensors_f, shape.sensors_i
         );
         eprintln!(
             "rig: {} at {} Hz, {} instance(s)",
-            vm.records().loads().rig(),
-            vm.hz(),
-            vm.loaded().len()
+            runtime.records().loads().rig(),
+            runtime.hz(),
+            runtime.loaded().len()
         );
-        for loaded in vm.loaded() {
+        for loaded in runtime.loaded() {
             eprintln!(
                 "  instance {}: layer {}, {}",
                 loaded.id, loaded.layer, loaded.action
@@ -525,11 +532,11 @@ fn run_loop<B: Backend, P: RigPolicy>(
 
     let mut trace = options
         .trace
-        .then(|| Trace::new(vm.records().loads().names()));
+        .then(|| Trace::new(runtime.records().loads().names()));
     if let Some(trace) = trace.as_mut() {
         trace.header()?;
-        vm.set_trace_capacity(64);
-        vm.set_tracing(true);
+        runtime.set_trace_capacity(64);
+        runtime.set_tracing(true);
     }
     if trace.as_ref().is_some_and(Trace::is_broken) {
         return Ok(Ending::Stopped);
@@ -538,15 +545,15 @@ fn run_loop<B: Backend, P: RigPolicy>(
     // `--ticks 0` means "load and validate, do not tick", so it must still open
     // the arbiter, the action directory and the decision log.
     let slot = open_arbiter(options)?;
-    for notice in vm.set_arbiter(slot) {
+    for notice in runtime.set_arbiter(slot) {
         sink.push(into_diagnostic(notice));
     }
 
-    drive(vm, options, &mut trace, on_event)
+    drive(runtime, options, &mut trace, on_event)
 }
 
 fn drive<B: Backend, P: RigPolicy>(
-    vm: &mut Vm<B, P>,
+    runtime: &mut Runtime<B, P>,
     options: &Options,
     trace: &mut Option<Trace>,
     on_event: &mut dyn FnMut(&Report),
@@ -563,15 +570,15 @@ fn drive<B: Backend, P: RigPolicy>(
                 if interrupted(&stop) {
                     return Ok(Ending::Stopped);
                 }
-                let reports = vm.tick()?;
-                if !observe(vm, trace.as_mut(), reports, on_event)? {
+                let reports = runtime.tick()?;
+                if !observe(runtime, trace.as_mut(), reports, on_event)? {
                     return Ok(Ending::Stopped);
                 }
             }
             Ok(Ending::Budget)
         }
         RunMode::RealTime(Stop::Ticks(ticks)) => {
-            let frame = Duration::from_secs_f32(vm.dt());
+            let frame = Duration::from_secs_f32(runtime.dt());
             let mut deadline = Instant::now();
             for _ in 0..ticks {
                 if interrupted(&stop) {
@@ -579,15 +586,15 @@ fn drive<B: Backend, P: RigPolicy>(
                 }
                 deadline += frame;
                 sleep_until(deadline);
-                let reports = vm.tick()?;
-                if !observe(vm, trace.as_mut(), reports, on_event)? {
+                let reports = runtime.tick()?;
+                if !observe(runtime, trace.as_mut(), reports, on_event)? {
                     return Ok(Ending::Stopped);
                 }
             }
             Ok(Ending::Budget)
         }
         RunMode::RealTime(mode) => {
-            let frame = Duration::from_secs_f32(vm.dt());
+            let frame = Duration::from_secs_f32(runtime.dt());
             let mut last = Instant::now();
             loop {
                 if interrupted(&stop) {
@@ -596,11 +603,11 @@ fn drive<B: Backend, P: RigPolicy>(
                 thread::sleep(frame);
                 let elapsed = last.elapsed().as_secs_f64();
                 last = Instant::now();
-                let reports = vm.advance(elapsed)?;
-                if !observe(vm, trace.as_mut(), reports, on_event)? {
+                let reports = runtime.advance(elapsed)?;
+                if !observe(runtime, trace.as_mut(), reports, on_event)? {
                     return Ok(Ending::Stopped);
                 }
-                if mode == Stop::UntilHalt && vm.is_idle() {
+                if mode == Stop::UntilHalt && runtime.is_idle() {
                     return Ok(Ending::Halted);
                 }
             }
@@ -664,7 +671,7 @@ fn sleep_until(deadline: Instant) {
 }
 
 fn observe<B: Backend, P: RigPolicy>(
-    vm: &mut Vm<B, P>,
+    runtime: &mut Runtime<B, P>,
     trace: Option<&mut Trace>,
     reports: Vec<Report>,
     on_event: &mut dyn FnMut(&Report),
@@ -672,13 +679,13 @@ fn observe<B: Backend, P: RigPolicy>(
     // The trace goes out first: the tick that faulted is the one a reader most
     // wants, and `report_faults` returns early on purpose.
     if let Some(trace) = trace {
-        trace.drain(vm.scheduler())?;
+        trace.drain(runtime.scheduler())?;
         if trace.is_broken() {
             return Ok(false);
         }
     }
 
-    report_faults(vm)?;
+    report_faults(runtime)?;
     for report in reports {
         if !report.is_silent() {
             on_event(&report);
@@ -726,8 +733,8 @@ impl Arbiter for BuiltinArbiter {
     }
 }
 
-fn report_faults<B: Backend, P: RigPolicy>(vm: &mut Vm<B, P>) -> Result<(), Error> {
-    let faults = vm.take_faults();
+fn report_faults<B: Backend, P: RigPolicy>(runtime: &mut Runtime<B, P>) -> Result<(), Error> {
+    let faults = runtime.take_faults();
     if faults.is_empty() {
         return Ok(());
     }

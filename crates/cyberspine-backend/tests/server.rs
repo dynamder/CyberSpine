@@ -5,7 +5,7 @@ use cyberspine_backend::server::{Connection, Serve, Server};
 use cyberspine_backend::wire::{self, Failure, Kind, MAX_FRAME_LEN, Sample};
 use cyberspine_manifest::from_json;
 use cyberspine_rig::BoundFingerprint;
-use cyberspine_vm::{Backend, BackendError, Shape, Snapshot};
+use cyberspine_runtime::{Backend, BackendError, Shape, Snapshot};
 
 const RIG: &str =
     r#"{"rig":{"name":"probe","version":1},"muscles":["m0"],"sensors_f":[],"sensors_i":[]}"#;

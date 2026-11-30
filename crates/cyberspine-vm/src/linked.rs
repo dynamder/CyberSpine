@@ -8,7 +8,7 @@
 use cyberspine_core::binfmt::image::SensorSource;
 use cyberspine_core::binfmt::load::VerifiedImage;
 use cyberspine_core::rig::{Name, Rig};
-use cyberspine_vm::{Backend, BackendError, DummyBackend, RigPolicy, ShapeOnly};
+use cyberspine_runtime::{Backend, BackendError, DummyBackend, RigPolicy, ShapeOnly};
 
 /// What a linked body tells the operator when it is selected without a spec.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

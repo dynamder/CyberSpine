@@ -16,7 +16,7 @@
 use std::path::{Path, PathBuf};
 
 use cyberspine_plugin::spec::{self, Spelling, Target};
-use cyberspine_vm::{Backend, BackendError};
+use cyberspine_runtime::{Backend, BackendError};
 
 pub use cyberspine_plugin::spec::SpecError;
 

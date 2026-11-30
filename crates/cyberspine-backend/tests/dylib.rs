@@ -17,8 +17,8 @@ use std::path::PathBuf;
 
 use cyberspine_backend::dylib;
 use cyberspine_rig::BoundFingerprint;
+use cyberspine_runtime::{Backend, Runtime, RuntimeConfig, Shape, Strict};
 use cyberspine_testkit as testkit;
-use cyberspine_vm::{Backend, Shape, Strict, Vm, VmConfig};
 
 fn fixture() -> PathBuf {
     testkit::fixture_library("cyberspine-backend-fixture")
@@ -40,9 +40,10 @@ fn trace<B: Backend>(body: B) -> Vec<Vec<Option<f32>>> {
         &rig,
     ));
 
-    let (mut session, _) = Vm::<_, Strict>::start(body, image, Box::default(), VmConfig::default())
-        .map_err(|(_, error)| error)
-        .expect("the image fits the body");
+    let (mut session, _) =
+        Runtime::<_, Strict>::start(body, image, Box::default(), RuntimeConfig::default())
+            .map_err(|(_, error)| error)
+            .expect("the image fits the body");
     session.set_tracing(true);
     for _ in 0..4 {
         session.tick().expect("the body answers");
@@ -127,7 +128,7 @@ fn a_panicking_body_returns_a_status_instead_of_unwinding_into_the_host() {
     let loaded = dylib::open(&panic_fixture()).expect("the fixture introduces itself");
     let image = testkit::verified(testkit::action(Vec::new(), &panic_body::rig()));
     let (mut session, _) =
-        Vm::<_, Strict>::start(loaded, image, Box::default(), VmConfig::default())
+        Runtime::<_, Strict>::start(loaded, image, Box::default(), RuntimeConfig::default())
             .map_err(|(_, error)| error)
             .expect("the image fits the body");
 

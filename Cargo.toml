@@ -9,7 +9,7 @@ members = [
     "xtask",
     "xtask/docgen",
 ]
-default-members = ["crates/cyberspine-asm", "crates/cyberspine-runtime"]
+default-members = ["crates/cyberspine-asm", "crates/cyberspine-vm"]
 
 [workspace.package]
 license = "MIT OR Apache-2.0"

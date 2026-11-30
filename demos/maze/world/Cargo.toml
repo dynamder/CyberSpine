@@ -8,7 +8,7 @@ publish = false
 
 [dependencies]
 cyberspine-core = { path = "../../../crates/cyberspine-core" }
-cyberspine-vm = { path = "../../../crates/cyberspine-vm" }
+cyberspine-runtime = { path = "../../../crates/cyberspine-runtime" }
 thiserror = "2.0.21"
 
 [dev-dependencies]

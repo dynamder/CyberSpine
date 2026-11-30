@@ -2,7 +2,7 @@ use std::fmt::Write as _;
 
 use cyberspine_demo_maze_world::{Cell, Grid, Heading, RIG_NAME, RIG_VERSION};
 use cyberspine_run_report::{Format, Renderer};
-use cyberspine_vm::Report;
+use cyberspine_runtime::Report;
 
 use crate::session::Scene;
 

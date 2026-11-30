@@ -17,7 +17,7 @@ use serde::de::DeserializeOwned;
 use cyberspine_diag::Code;
 use cyberspine_manifest::from_json;
 use cyberspine_rig::{BoundFingerprint, Rig};
-use cyberspine_vm::{Backend, BackendError, Shape, Snapshot};
+use cyberspine_runtime::{Backend, BackendError, Shape, Snapshot};
 
 use crate::wire::{self, Ack, Commit, Failure, Hello, Kind, Sample, SampleReply, Step, Welcome};
 

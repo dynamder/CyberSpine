@@ -15,7 +15,7 @@
 /// }
 /// ```
 ///
-/// * `body` — the type that implements [`Backend`](cyberspine_vm::Backend).
+/// * `body` — the type that implements [`Backend`](cyberspine_runtime::Backend).
 /// * `rig` — the body's manifest text. It is parsed and hashed when the body is
 ///   created, and a manifest that disagrees with `body` is refused there.
 /// * `create` — a closure `FnOnce(Option<&str>) -> Body`; the `&str` is the

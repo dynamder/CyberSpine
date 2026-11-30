@@ -14,4 +14,4 @@ crate-type = ["rlib", "cdylib"]
 [dependencies]
 cyberspine-backend = { path = "../cyberspine-backend", default-features = false, features = ["export"] }
 cyberspine-rig = { path = "../cyberspine-rig" }
-cyberspine-vm = { path = "../cyberspine-vm" }
+cyberspine-runtime = { path = "../cyberspine-runtime" }

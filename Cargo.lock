@@ -306,9 +306,9 @@ dependencies = [
  "cyberspine-diag",
  "cyberspine-manifest",
  "cyberspine-report",
+ "cyberspine-runtime",
  "cyberspine-store",
  "cyberspine-testkit",
- "cyberspine-vm",
  "insta",
  "proptest",
  "serde_json",
@@ -326,8 +326,8 @@ dependencies = [
  "cyberspine-manifest",
  "cyberspine-plugin",
  "cyberspine-rig",
+ "cyberspine-runtime",
  "cyberspine-testkit",
- "cyberspine-vm",
  "rmp-serde",
  "serde",
  "serde_json",
@@ -340,7 +340,7 @@ version = "0.1.0"
 dependencies = [
  "cyberspine-backend",
  "cyberspine-rig",
- "cyberspine-vm",
+ "cyberspine-runtime",
 ]
 
 [[package]]
@@ -382,8 +382,8 @@ dependencies = [
  "cyberspine-demo-maze-world",
  "cyberspine-manifest",
  "cyberspine-run-report",
+ "cyberspine-runtime",
  "cyberspine-testkit",
- "cyberspine-vm",
  "insta",
  "serde_json",
  "thiserror",
@@ -412,7 +412,7 @@ version = "0.1.0"
 dependencies = [
  "cyberspine-core",
  "cyberspine-manifest",
- "cyberspine-vm",
+ "cyberspine-runtime",
  "thiserror",
 ]
 
@@ -466,7 +466,7 @@ version = "0.1.0"
 dependencies = [
  "cyberspine-backend",
  "cyberspine-rig",
- "cyberspine-vm",
+ "cyberspine-runtime",
 ]
 
 [[package]]
@@ -505,7 +505,7 @@ dependencies = [
  "cyberspine-arbiter",
  "cyberspine-diag",
  "cyberspine-report",
- "cyberspine-vm",
+ "cyberspine-runtime",
  "insta",
  "serde",
  "serde_json",
@@ -515,19 +515,11 @@ dependencies = [
 name = "cyberspine-runtime"
 version = "0.1.0"
 dependencies = [
- "clap",
- "ctrlc",
  "cyberspine-arbiter",
- "cyberspine-asm",
- "cyberspine-backend",
  "cyberspine-core",
  "cyberspine-diag",
- "cyberspine-manifest",
- "cyberspine-panic-fixture",
- "cyberspine-run-report",
  "cyberspine-testkit",
- "cyberspine-vm",
- "insta",
+ "serde",
  "serde_json",
  "thiserror",
 ]
@@ -552,11 +544,19 @@ dependencies = [
 name = "cyberspine-vm"
 version = "0.1.0"
 dependencies = [
+ "clap",
+ "ctrlc",
  "cyberspine-arbiter",
+ "cyberspine-asm",
+ "cyberspine-backend",
  "cyberspine-core",
  "cyberspine-diag",
+ "cyberspine-manifest",
+ "cyberspine-panic-fixture",
+ "cyberspine-run-report",
+ "cyberspine-runtime",
  "cyberspine-testkit",
- "serde",
+ "insta",
  "serde_json",
  "thiserror",
 ]

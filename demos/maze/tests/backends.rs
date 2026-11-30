@@ -10,7 +10,7 @@ use cyberspine_demo_maze::{
     render::{self, Charset, Style},
 };
 use cyberspine_demo_maze_world::{MazeBackend, rig};
-use cyberspine_vm::{Backend, LoadError};
+use cyberspine_runtime::{Backend, LoadError};
 
 const STYLE: Style = Style {
     charset: Charset::Ascii,

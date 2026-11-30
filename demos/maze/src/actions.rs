@@ -1,7 +1,7 @@
 //! The action references the junction arbiter may load, resolved in memory.
 
 use cyberspine_core::binfmt::load::VerifiedImage;
-use cyberspine_vm::{ActionError, ActionResolver};
+use cyberspine_runtime::{ActionError, ActionResolver};
 
 /// The back-off and the two direction images.
 pub struct ActionSet {

@@ -240,7 +240,7 @@ fn a_fault_is_reported_and_fails_the_run() {
     );
 }
 
-/// `docs/runtime.md` §1: `--trace` writes one line per tick, and the tick that
+/// `docs/vm.md` §1: `--trace` writes one line per tick, and the tick that
 /// faulted is the one a reader most needs to see.
 #[test]
 fn the_faulting_tick_is_in_the_trace() {
@@ -309,7 +309,7 @@ fn until_halt_stops_when_the_instance_is_gone() {
     assert!(output.status.success(), "stderr: {}", stderr(&output));
 }
 
-/// `docs/runtime.md` §1: a file that cannot be read is an environment failure,
+/// `docs/vm.md` §1: a file that cannot be read is an environment failure,
 /// and the report is still written — a terminal record for every exit code.
 #[test]
 fn a_missing_image_is_an_environment_failure_with_a_report() {
@@ -359,7 +359,7 @@ fn a_corrupt_image_is_rejected_not_an_environment_failure() {
     assert_eq!(
         output.status.code(),
         Some(REJECTED),
-        "docs/runtime.md §1: a file that reads but is not an image is rejected",
+        "docs/vm.md §1: a file that reads but is not an image is rejected",
     );
     assert!(
         stderr(&output).contains("binfmt."),
@@ -368,7 +368,7 @@ fn a_corrupt_image_is_rejected_not_an_environment_failure() {
     );
 }
 
-/// `docs/runtime.md` §1: an output path that is also an input is refused before
+/// `docs/vm.md` §1: an output path that is also an input is refused before
 /// anything is opened, the way `cyinea` refuses to write over its source.
 #[test]
 fn a_decision_log_over_an_input_is_refused() {
@@ -413,7 +413,7 @@ fn a_decision_log_over_an_input_is_refused() {
     }
 }
 
-/// `docs/runtime.md` §1: a shared library the run names is an input too, even
+/// `docs/vm.md` §1: a shared library the run names is an input too, even
 /// though this run has already mapped it.
 #[test]
 fn a_decision_log_over_a_named_library_is_refused() {
@@ -449,7 +449,7 @@ fn a_decision_log_over_a_named_library_is_refused() {
     }
 }
 
-/// `docs/runtime.md` §1: `--ticks 0` loads and validates every input, so a path
+/// `docs/vm.md` §1: `--ticks 0` loads and validates every input, so a path
 /// that would fail later still fails now.
 #[test]
 fn zero_ticks_still_validates_every_input() {
@@ -550,7 +550,7 @@ fn ticks_and_until_halt_are_exclusive() {
 #[test]
 fn a_remote_body_runs_under_strict_identity() {
     use cyberspine_backend::rpc;
-    use cyberspine_vm::DummyBackend;
+    use cyberspine_runtime::DummyBackend;
 
     let dir = scratch("rpc");
     let image = write_image(&dir, "action.csp", SOURCE, MANIFEST);
@@ -585,7 +585,7 @@ fn a_remote_body_runs_under_strict_identity() {
 #[test]
 fn a_remote_body_with_the_wrong_rig_is_refused() {
     use cyberspine_backend::rpc;
-    use cyberspine_vm::DummyBackend;
+    use cyberspine_runtime::DummyBackend;
 
     let dir = scratch("rpc-rig");
     let image = write_image(&dir, "other.csp", SOURCE, MANIFEST_OTHER);
@@ -903,7 +903,7 @@ fn until_halt_ends_when_the_replay_has_no_round() {
     );
 }
 
-/// `docs/runtime.md` §1: an arbiter that stops adjudicating is an environment
+/// `docs/vm.md` §1: an arbiter that stops adjudicating is an environment
 /// failure, even though the host keeps the run going on the fallback.
 #[cfg(feature = "dylib")]
 #[test]
@@ -968,7 +968,7 @@ fn a_dylib_arbiter_rules_in_two_rounds() {
 }
 
 /// A body that panics is the environment failing, not the program faulting: the
-/// exit class says "this run could not be carried out" (`docs/runtime.md` §1),
+/// exit class says "this run could not be carried out" (`docs/vm.md` §1),
 /// and the panic guard turns the failure into a message instead of an abort.
 #[cfg(feature = "dylib")]
 #[test]

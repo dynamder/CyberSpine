@@ -15,8 +15,8 @@ use cyberspine_backend::rpc;
 use cyberspine_backend::wire::{self, Failure, Hello, Kind, Sample, SampleReply};
 use cyberspine_frame as frame;
 use cyberspine_rig::BoundFingerprint;
+use cyberspine_runtime::{Backend, BackendError, Runtime, RuntimeConfig, Shape, Snapshot, Strict};
 use cyberspine_testkit as testkit;
-use cyberspine_vm::{Backend, BackendError, Shape, Snapshot, Strict, Vm, VmConfig};
 
 /// Four ticks of a program that publishes both muscles every tick.
 fn trace<B: Backend>(body: B) -> Vec<Vec<Option<f32>>> {
@@ -34,9 +34,10 @@ fn trace<B: Backend>(body: B) -> Vec<Vec<Option<f32>>> {
         &rig,
     ));
 
-    let (mut session, _) = Vm::<_, Strict>::start(body, image, Box::default(), VmConfig::default())
-        .map_err(|(_, error)| error)
-        .expect("the image fits the body");
+    let (mut session, _) =
+        Runtime::<_, Strict>::start(body, image, Box::default(), RuntimeConfig::default())
+            .map_err(|(_, error)| error)
+            .expect("the image fits the body");
     session.set_tracing(true);
     for _ in 0..4 {
         session.tick().expect("the body answers");

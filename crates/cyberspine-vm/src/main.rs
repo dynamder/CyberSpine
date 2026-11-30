@@ -4,7 +4,7 @@ use clap::Parser;
 use cyberspine_diag::{Diagnostics, exit};
 use cyberspine_run_report::{Format, Renderer};
 
-use cyberspine_runtime::{Args, linked, run_external, run_linked};
+use cyberspine_vm::{Args, linked, run_external, run_linked};
 
 fn main() -> ExitCode {
     let args = Args::parse();

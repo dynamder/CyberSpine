@@ -6,7 +6,7 @@
 //! and any viewer can know is a name in `maze.rig.json`.
 
 use cyberspine_core::rig::{BoundFingerprint, Name, Rig};
-use cyberspine_vm::{Backend, BackendError, Shape, Snapshot};
+use cyberspine_runtime::{Backend, BackendError, Shape, Snapshot};
 
 use crate::grid::{Cell, DEFAULT_LAYOUT, Grid, Heading};
 

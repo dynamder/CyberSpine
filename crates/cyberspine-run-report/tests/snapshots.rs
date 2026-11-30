@@ -11,7 +11,7 @@
 use cyberspine_arbiter::TicketId;
 use cyberspine_diag::{Cause, Code};
 use cyberspine_run_report::{Format, InstanceReport, Outcome, Renderer, RunReport};
-use cyberspine_vm::Report;
+use cyberspine_runtime::Report;
 
 fn run_json(report: &RunReport) -> String {
     let mut out = Vec::new();

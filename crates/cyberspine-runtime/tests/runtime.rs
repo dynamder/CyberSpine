@@ -19,12 +19,12 @@ use cyberspine_testkit::{
 };
 use std::marker::PhantomData;
 
-use cyberspine_vm::{
+use cyberspine_runtime::{
     Backend, Call, DummyBackend, FaultRecord, InstanceId, LoadError, Permissive, RigPolicy,
-    Snapshot, Strict, Vm, VmConfig,
+    Runtime, RuntimeConfig, Snapshot, Strict,
 };
 
-/// A test-only constructor shim: the production VM is built with `Vm::start`.
+/// A test-only constructor shim: the production VM is built with `Runtime::start`.
 struct Host<B: Backend, P: RigPolicy = Strict>(B, PhantomData<P>);
 
 impl<B: Backend, P: RigPolicy> std::fmt::Debug for Host<B, P> {
@@ -44,9 +44,12 @@ impl<B: Backend> Host<B, Strict> {
 }
 
 impl<B: Backend, P: RigPolicy> Host<B, P> {
-    fn load_one(self, image: VerifiedImage) -> Result<(Vm<B, P>, InstanceId), (Self, LoadError)> {
-        match Vm::start(self.0, image, Box::default(), VmConfig::default()) {
-            Ok((vm, id)) => Ok((vm, id)),
+    fn load_one(
+        self,
+        image: VerifiedImage,
+    ) -> Result<(Runtime<B, P>, InstanceId), (Self, LoadError)> {
+        match Runtime::start(self.0, image, Box::default(), RuntimeConfig::default()) {
+            Ok((runtime, id)) => Ok((runtime, id)),
             Err((body, error)) => Err((Host(body, PhantomData), error)),
         }
     }
@@ -56,7 +59,7 @@ trait LoadOne {
     fn load_one(&mut self, image: VerifiedImage) -> Result<InstanceId, LoadError>;
 }
 
-impl<B: Backend, P: RigPolicy> LoadOne for Vm<B, P> {
+impl<B: Backend, P: RigPolicy> LoadOne for Runtime<B, P> {
     fn load_one(&mut self, image: VerifiedImage) -> Result<InstanceId, LoadError> {
         self.load(image, Box::default())
     }

@@ -15,7 +15,7 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use cyberspine_frame as frame;
-use cyberspine_vm::{Backend, BackendError};
+use cyberspine_runtime::{Backend, BackendError};
 
 pub use cyberspine_plugin::rpc::TcpTransport;
 

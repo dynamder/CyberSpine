@@ -1,7 +1,7 @@
 //! The disk entry point: the one thing the platform layer adds to the loader.
 //!
 //! Everything here needs a real filesystem, which is exactly why it lives in
-//! `cyberspine-vm` and not in `cyberspine-core`.
+//! `cyberspine-runtime` and not in `cyberspine-core`.
 
 use std::fs;
 use std::path::PathBuf;
@@ -10,7 +10,7 @@ use cyberspine_core::binfmt::image::Image;
 use cyberspine_core::binfmt::load::LoadError;
 use cyberspine_core::isa::{Insn, OpCode};
 use cyberspine_core::rig::Name;
-use cyberspine_vm::io::{LoadFileError, MAX_FILE_LEN, read_image};
+use cyberspine_runtime::io::{LoadFileError, MAX_FILE_LEN, read_image};
 
 fn n(text: &str) -> Name {
     Name::new(text).expect("test fixture name")

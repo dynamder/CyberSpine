@@ -12,7 +12,7 @@
 use std::path::Path;
 
 use cyberspine_plugin::abi::Endpoint;
-use cyberspine_vm::BackendError;
+use cyberspine_runtime::BackendError;
 
 pub use cyberspine_plugin::dylib::DylibTransport;
 

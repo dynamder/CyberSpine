@@ -1,6 +1,6 @@
 use std::io::{self, Write};
 
-use cyberspine_vm::{Scheduler, TickRef};
+use cyberspine_runtime::{Scheduler, TickRef};
 
 /// One line per tick on stdout, in the image's muscle order.
 pub struct Trace {

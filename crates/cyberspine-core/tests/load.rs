@@ -953,7 +953,7 @@ fn i7_wait_must_not_exceed_the_headers_max_wait() {
 }
 
 // ===========================================================================
-// The disk entry point lives in `cyberspine-vm`; see its `tests/io.rs`.
+// The disk entry point lives in `cyberspine-runtime`; see its `tests/io.rs`.
 // ===========================================================================
 
 #[test]

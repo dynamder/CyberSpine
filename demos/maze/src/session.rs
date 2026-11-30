@@ -3,7 +3,7 @@
 //! This is the app half of the demo: it assembles the actions, loads them into
 //! whatever body it was handed, pumps the arbiter, and turns each tick into a
 //! [`Scene`] for the renderer. The loading and pumping themselves are
-//! [`cyberspine_vm::Vm`], the same code `cyinevm` drives.
+//! [`cyberspine_runtime::Runtime`], the same code `cyinevm` drives.
 
 use cyberspine_asm::assembler::{self, AsmParseErrors, ImageGenError};
 use cyberspine_backend::BackendSpec;
@@ -11,8 +11,8 @@ use cyberspine_core::binfmt::image::Image;
 use cyberspine_core::binfmt::load::VerifiedImage;
 use cyberspine_core::rig::Rig;
 use cyberspine_demo_maze_world::{Grid, MANIFEST};
-use cyberspine_vm::{ArbiterSlot, Report, Vm, VmConfig, VmError};
-use cyberspine_vm::{BackendError, FaultRecord, LoadError, Strict, TraceIter};
+use cyberspine_runtime::{ArbiterSlot, Report, Runtime, RuntimeConfig, RuntimeError};
+use cyberspine_runtime::{BackendError, FaultRecord, LoadError, Strict, TraceIter};
 
 use crate::actions::ActionSet;
 use crate::arbiter::Junction;
@@ -42,7 +42,7 @@ pub enum Error {
     #[error("the backend is not available: {0}")]
     Backend(#[from] BackendError),
     #[error(transparent)]
-    Advance(#[from] VmError),
+    Advance(#[from] RuntimeError),
 }
 
 /// Compile a `.csa` source against a rig, ready for `Host::load`.
@@ -62,7 +62,7 @@ pub struct Scene {
 
 /// One assembled action, its body, and the host ticking them together.
 pub struct Session {
-    vm: Vm<Body, Strict>,
+    runtime: Runtime<Body, Strict>,
     trail: Vec<(i32, i32)>,
     trail_tick: Option<u64>,
     reports: Vec<Report>,
@@ -93,16 +93,16 @@ impl Session {
         let rig = cyberspine_manifest::from_json(manifest)?;
         let image = assemble(source, &rig)?;
 
-        let (mut vm, _) = Vm::start(
+        let (mut runtime, _) = Runtime::start(
             body,
             VerifiedImage::verify(image)?,
             INLINE_ACTION.into(),
-            VmConfig::default(),
+            RuntimeConfig::default(),
         )
         .map_err(|(_, error)| error)?;
-        vm.set_tracing(true);
+        runtime.set_tracing(true);
         Ok(Self {
-            vm,
+            runtime,
             trail: Vec::new(),
             trail_tick: None,
             reports: Vec::new(),
@@ -117,17 +117,17 @@ impl Session {
             VerifiedImage::verify(assemble(&SOURCE.replace("turn = 0", "turn = 2"), &rig)?)?;
         let reverse = VerifiedImage::verify(assemble(REVERSE_SOURCE, &rig)?)?;
 
-        let config = VmConfig {
+        let config = RuntimeConfig {
             resolver: Some(Box::new(ActionSet::new(reverse, left, right))),
-            ..VmConfig::default()
+            ..RuntimeConfig::default()
         };
-        let (mut vm, _) =
-            Vm::start(body, maze, "maze.csa".into(), config).map_err(|(_, error)| error)?;
-        vm.set_arbiter(ArbiterSlot::new(Junction::new()));
-        vm.set_tracing(true);
+        let (mut runtime, _) =
+            Runtime::start(body, maze, "maze.csa".into(), config).map_err(|(_, error)| error)?;
+        runtime.set_arbiter(ArbiterSlot::new(Junction::new()));
+        runtime.set_tracing(true);
 
         Ok(Self {
-            vm,
+            runtime,
             trail: Vec::new(),
             trail_tick: None,
             reports: Vec::new(),
@@ -136,33 +136,33 @@ impl Session {
 
     /// Advance the clock, then let the arbiter answer whatever the tick raised.
     pub fn advance(&mut self, seconds: f64) -> Result<(), Error> {
-        self.reports.extend(self.vm.advance(seconds)?);
+        self.reports.extend(self.runtime.advance(seconds)?);
         Ok(())
     }
 
     /// Draw at most one tick per frame. A viewer that ran several would only see
     /// the last position and record a trail with gaps in it.
     pub fn set_max_ticks_per_frame(&mut self, ticks: u32) {
-        self.vm.set_max_ticks_per_frame(ticks);
+        self.runtime.set_max_ticks_per_frame(ticks);
     }
 
     pub fn ticks(&self) -> u64 {
-        self.vm.now()
+        self.runtime.now()
     }
 
     /// One virtual tick in seconds, i.e. `1 / hz` from the image header.
     pub fn dt(&self) -> f32 {
-        self.vm.dt()
+        self.runtime.dt()
     }
 
     pub fn running(&self) -> bool {
-        self.vm.instances() > 0
+        self.runtime.instances() > 0
     }
 
     /// The map the viewer draws: the linked body's own, or the demo's for a
     /// wired body, whose terrain the rig does not carry.
     pub fn grid(&self) -> &Grid {
-        self.vm.body().grid()
+        self.runtime.body().grid()
     }
 
     /// Everything the arbiter did so far, oldest first.
@@ -172,8 +172,8 @@ impl Session {
 
     /// The instant to draw, plus the walk and the rulings recorded so far.
     pub fn scene(&mut self) -> Result<Scene, BackendError> {
-        let observation = self.vm.body_mut().observe()?;
-        let tick = self.vm.now();
+        let observation = self.runtime.body_mut().observe()?;
+        let tick = self.runtime.now();
 
         if self.trail_tick != Some(tick) {
             let here = (observation.x, observation.y);
@@ -193,22 +193,22 @@ impl Session {
 
     /// What one run did, in the numbers the demo prints.
     pub fn outcome(&mut self) -> Result<Outcome, BackendError> {
-        let observation = self.vm.body_mut().observe()?;
+        let observation = self.runtime.body_mut().observe()?;
         Ok(Outcome {
-            ticks: self.vm.now(),
+            ticks: self.runtime.now(),
             moves: observation.odometer.moves,
             turns: observation.odometer.turns,
             bumps: observation.odometer.bumps,
             position: (observation.x, observation.y),
             at_goal: observation.at_goal,
-            running: self.vm.instances() > 0,
-            faults: self.vm.scheduler().faults().to_vec(),
+            running: self.runtime.instances() > 0,
+            faults: self.runtime.scheduler().faults().to_vec(),
         })
     }
 
     /// The per-tick command vectors, oldest first.
     pub fn trace(&self) -> TraceIter<'_> {
-        self.vm.trace()
+        self.runtime.trace()
     }
 }
 

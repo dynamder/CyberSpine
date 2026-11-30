@@ -1,4 +1,4 @@
-//! The ticket contract around `Vm`: stop, resume, replace and fallback.
+//! The ticket contract around `Runtime`: stop, resume, replace and fallback.
 
 use std::collections::VecDeque;
 
@@ -9,11 +9,11 @@ use cyberspine_arbiter::{
 use cyberspine_core::binfmt::load::VerifiedImage;
 use cyberspine_core::rig::{Fingerprint, Rig};
 use cyberspine_diag::Code;
-use cyberspine_testkit::{action, fmovi, halt, intr, jump, reg, rig, verified, yield_};
-use cyberspine_vm::{
-    ActionError, ActionResolver, ArbiterSlot, DummyBackend, LoadError, Permissive, Report, Strict,
-    Vm, VmConfig,
+use cyberspine_runtime::{
+    ActionError, ActionResolver, ArbiterSlot, DummyBackend, LoadError, Permissive, Report, Runtime,
+    RuntimeConfig, Strict,
 };
+use cyberspine_testkit::{action, fmovi, halt, intr, jump, reg, rig, verified, yield_};
 
 #[derive(Clone)]
 enum Step {
@@ -130,9 +130,12 @@ fn backend(rig: &Rig) -> DummyBackend {
 fn start(
     rig: &Rig,
     image: VerifiedImage,
-    config: VmConfig,
-) -> (Vm<DummyBackend, Strict>, cyberspine_vm::InstanceId) {
-    Vm::start(backend(rig), image, "first.csp".into(), config)
+    config: RuntimeConfig,
+) -> (
+    Runtime<DummyBackend, Strict>,
+    cyberspine_runtime::InstanceId,
+) {
+    Runtime::start(backend(rig), image, "first.csp".into(), config)
         .map_err(|(_, error)| error)
         .expect("the image fits the body")
 }
@@ -140,12 +143,12 @@ fn start(
 #[test]
 fn stop_in_an_unfinished_round_leaves_the_ticket_live() {
     let rig = rig(1);
-    let config = VmConfig {
+    let config = RuntimeConfig {
         resolver: Some(Box::new(Fixed(next_image(&rig)))),
-        ..VmConfig::default()
+        ..RuntimeConfig::default()
     };
-    let (mut vm, id) = start(&rig, interrupting(&rig), config);
-    vm.set_arbiter(ArbiterSlot::new(Script::new(vec![
+    let (mut runtime, id) = start(&rig, interrupting(&rig), config);
+    runtime.set_arbiter(ArbiterSlot::new(Script::new(vec![
         Step::Unfinished(vec![Operation::Stop {
             instance: InstanceId::new(id.get()),
         }]),
@@ -154,12 +157,16 @@ fn stop_in_an_unfinished_round_leaves_the_ticket_live() {
         }]),
     ])));
 
-    let first = vm.tick().expect("the body cannot fail");
-    assert!(vm.instance(id).is_none(), "the stop removed the asker");
-    assert_eq!(vm.loaded().len(), 1, "the stop is recorded, not erased");
+    let first = runtime.tick().expect("the body cannot fail");
+    assert!(runtime.instance(id).is_none(), "the stop removed the asker");
+    assert_eq!(
+        runtime.loaded().len(),
+        1,
+        "the stop is recorded, not erased"
+    );
 
-    let second = vm.tick().expect("the body cannot fail");
-    assert_eq!(vm.loaded().len(), 2, "the later round still ran");
+    let second = runtime.tick().expect("the body cannot fail");
+    assert_eq!(runtime.loaded().len(), 2, "the later round still ran");
     assert!(
         second
             .iter()
@@ -172,16 +179,17 @@ fn stop_in_an_unfinished_round_leaves_the_ticket_live() {
 #[test]
 fn a_finished_round_resumes_the_parked_coroutine() {
     let rig = rig(1);
-    let (mut vm, id) = start(&rig, interrupting(&rig), VmConfig::default());
-    vm.set_arbiter(ArbiterSlot::new(Script::new(vec![Step::Finished(
+    let (mut runtime, id) = start(&rig, interrupting(&rig), RuntimeConfig::default());
+    runtime.set_arbiter(ArbiterSlot::new(Script::new(vec![Step::Finished(
         Vec::new(),
     )])));
 
-    vm.tick().expect("the body cannot fail");
-    vm.tick().expect("the body cannot fail");
+    runtime.tick().expect("the body cannot fail");
+    runtime.tick().expect("the body cannot fail");
 
     assert_eq!(
-        vm.instance(id)
+        runtime
+            .instance(id)
             .expect("still alive")
             .registers()
             .get_f(reg(1)),
@@ -193,33 +201,37 @@ fn a_finished_round_resumes_the_parked_coroutine() {
 #[test]
 fn a_finished_round_that_stops_the_asker_does_not_resume_it() {
     let rig = rig(1);
-    let (mut vm, id) = start(&rig, interrupting(&rig), VmConfig::default());
-    vm.set_arbiter(ArbiterSlot::new(Script::new(vec![Step::Finished(vec![
+    let (mut runtime, id) = start(&rig, interrupting(&rig), RuntimeConfig::default());
+    runtime.set_arbiter(ArbiterSlot::new(Script::new(vec![Step::Finished(vec![
         Operation::Stop {
             instance: InstanceId::new(id.get()),
         },
     ])])));
 
-    vm.tick().expect("the body cannot fail");
-    assert!(vm.instance(id).is_none());
+    runtime.tick().expect("the body cannot fail");
+    assert!(runtime.instance(id).is_none());
 }
 
 #[test]
 fn replacing_the_arbiter_redelivers_the_pending_ticket() {
     let rig = rig(1);
-    let (mut vm, id) = start(&rig, interrupting(&rig), VmConfig::default());
-    vm.set_arbiter(ArbiterSlot::new(Silent));
-    vm.tick().expect("the body cannot fail");
-    assert!(vm.instance(id).is_some(), "nothing answered yet");
+    let (mut runtime, id) = start(&rig, interrupting(&rig), RuntimeConfig::default());
+    runtime.set_arbiter(ArbiterSlot::new(Silent));
+    runtime.tick().expect("the body cannot fail");
+    assert!(runtime.instance(id).is_some(), "nothing answered yet");
 
-    vm.set_arbiter(ArbiterSlot::new(Script::new(vec![Step::Finished(
+    runtime.set_arbiter(ArbiterSlot::new(Script::new(vec![Step::Finished(
         Vec::new(),
     )])));
-    vm.tick().expect("the body cannot fail");
-    vm.tick().expect("the body cannot fail");
+    runtime.tick().expect("the body cannot fail");
+    runtime.tick().expect("the body cannot fail");
 
     assert_eq!(
-        vm.instance(id).expect("resumed").registers().get_f(reg(1)),
+        runtime
+            .instance(id)
+            .expect("resumed")
+            .registers()
+            .get_f(reg(1)),
         0.5
     );
 }
@@ -227,30 +239,30 @@ fn replacing_the_arbiter_redelivers_the_pending_ticket() {
 #[test]
 fn an_abandoned_ticket_without_an_instance_does_not_panic() {
     let rig = rig(1);
-    let (mut vm, id) = start(&rig, interrupting(&rig), VmConfig::default());
-    vm.set_arbiter(ArbiterSlot::new(Script::new(vec![
+    let (mut runtime, id) = start(&rig, interrupting(&rig), RuntimeConfig::default());
+    runtime.set_arbiter(ArbiterSlot::new(Script::new(vec![
         Step::Unfinished(vec![Operation::Stop {
             instance: InstanceId::new(id.get()),
         }]),
         Step::Abandon,
     ])));
 
-    vm.tick().expect("the body cannot fail");
-    assert!(vm.instance(id).is_none());
-    vm.tick().expect("the fallback settles the ticket");
+    runtime.tick().expect("the body cannot fail");
+    assert!(runtime.instance(id).is_none());
+    runtime.tick().expect("the fallback settles the ticket");
 }
 
 #[test]
 fn an_operation_on_an_unknown_instance_is_reported_not_fatal() {
     let rig = rig(1);
-    let (mut vm, _) = start(&rig, interrupting(&rig), VmConfig::default());
-    vm.set_arbiter(ArbiterSlot::new(Script::new(vec![Step::Finished(vec![
+    let (mut runtime, _) = start(&rig, interrupting(&rig), RuntimeConfig::default());
+    runtime.set_arbiter(ArbiterSlot::new(Script::new(vec![Step::Finished(vec![
         Operation::Silence {
             instance: InstanceId::new(999),
         },
     ])])));
 
-    let reports = vm.tick().expect("the body cannot fail");
+    let reports = runtime.tick().expect("the body cannot fail");
     assert!(
         reports
             .iter()
@@ -266,36 +278,40 @@ fn the_policy_is_fixed_at_construction() {
     unbound.header_mut().rig = Fingerprint::UNBOUND;
     let image = verified(unbound);
 
-    let refused = Vm::<_, Strict>::start(
+    let refused = Runtime::<_, Strict>::start(
         backend(&rig),
         image.clone(),
         Box::default(),
-        VmConfig::default(),
+        RuntimeConfig::default(),
     );
     assert!(matches!(refused, Err((_, LoadError::Unbound))));
 
-    let accepted =
-        Vm::<_, Permissive>::start(backend(&rig), image, Box::default(), VmConfig::default());
+    let accepted = Runtime::<_, Permissive>::start(
+        backend(&rig),
+        image,
+        Box::default(),
+        RuntimeConfig::default(),
+    );
     assert!(accepted.is_ok());
 }
 
 #[test]
 fn replacing_the_arbiter_drains_the_old_notice_source() {
     let rig = rig(1);
-    let (mut vm, _) = start(&rig, interrupting(&rig), VmConfig::default());
+    let (mut runtime, _) = start(&rig, interrupting(&rig), RuntimeConfig::default());
 
     let notice = Notice::new(Code::new("test.notice"), "old arbiter");
     let first = ArbiterSlot {
         arbiter: Box::new(Silent),
         notices: Some(Box::new(OneNotice(Some(notice)))),
     };
-    assert!(vm.set_arbiter(first).is_empty());
+    assert!(runtime.set_arbiter(first).is_empty());
 
     let second = ArbiterSlot {
         arbiter: Box::new(Silent),
         notices: None,
     };
-    let notices = vm.set_arbiter(second);
+    let notices = runtime.set_arbiter(second);
     assert_eq!(notices.len(), 1);
     assert_eq!(notices[0].cause.code.as_str(), "test.notice");
 }

@@ -5,7 +5,7 @@ use cyberspine_core::rig::BoundFingerprint;
 use cyberspine_demo_maze_world::{
     Cell, DEFAULT_LAYOUT, Grid, GridError, Heading, MANIFEST, MazeBackend, SensorI, rig,
 };
-use cyberspine_vm::{Backend, Shape, Snapshot};
+use cyberspine_runtime::{Backend, Shape, Snapshot};
 
 #[test]
 fn the_manifest_and_the_code_declare_the_same_rig() {

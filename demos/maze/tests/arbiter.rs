@@ -3,7 +3,7 @@
 
 use cyberspine_arbiter::{Completion, Operation};
 use cyberspine_demo_maze::{MAX_TICKS, Session};
-use cyberspine_vm::Report;
+use cyberspine_runtime::Report;
 
 fn run(mut session: Session) -> Session {
     while session.running() && session.ticks() < MAX_TICKS {

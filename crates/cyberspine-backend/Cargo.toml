@@ -22,7 +22,7 @@ cyberspine-frame = { path = "../cyberspine-frame" }
 cyberspine-manifest = { path = "../cyberspine-manifest" }
 cyberspine-plugin = { path = "../cyberspine-plugin" }
 cyberspine-rig = { path = "../cyberspine-rig" }
-cyberspine-vm = { path = "../cyberspine-vm" }
+cyberspine-runtime = { path = "../cyberspine-runtime" }
 rmp-serde = "1.3.1"
 serde = { version = "1", features = ["derive"] }
 thiserror = "2.0.21"

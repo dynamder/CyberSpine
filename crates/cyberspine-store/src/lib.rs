@@ -3,7 +3,7 @@
 //! Nothing here is assembler-specific: the only thing it knows about an image is
 //! that it has to pass the loader before it is written. It is not in
 //! `cyberspine-core` because the core crate is the *format* — encode, decode,
-//! validate, pure computation — and it is not in `cyberspine-vm` either, because
+//! validate, pure computation — and it is not in `cyberspine-runtime` either, because
 //! a running VM only reads.
 //!
 //! Nothing below depends on the assembler, so the whole module can move to its
