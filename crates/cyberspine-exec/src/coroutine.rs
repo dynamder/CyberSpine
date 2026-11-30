@@ -1,31 +1,60 @@
-//! One execution context: state, the `resume` loop and the instruction bodies
-//! (`docs/exec.md` §2–§8).
+//! One coroutine: its image, state, the `resume` loop and the instruction
+//! bodies (`docs/exec.md` §2–§8).
 
 use alloc::boxed::Box;
 use alloc::vec;
 
-use crate::program::Program;
 use crate::registers::Registers;
+use cyberspine_binfmt::load::VerifiedImage;
+use cyberspine_binfmt::plan::{SensorFSource, SensorISource};
+use cyberspine_binfmt::reason::{ReasonView, StoredTemplate};
 use cyberspine_isa::clock::{Hz, Seconds};
 use cyberspine_isa::jump::jump_target_unchecked;
 use cyberspine_isa::math;
 use cyberspine_isa::register::RegId;
 use cyberspine_isa::{Insn, OpCode};
 
-/// The per-tick sensor snapshot, frozen for every instance in the tick
-/// (`docs/isa.md` §G7).
-pub struct Sensors<'s> {
-    pub f: &'s [f32],
-    pub i: &'s [i32],
-}
+/// A stable handle on a loaded coroutine. Ids are never reused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct InstanceId(u64);
 
-impl<'s> Sensors<'s> {
-    pub fn new(f: &'s [f32], i: &'s [i32]) -> Self {
-        Self { f, i }
+impl InstanceId {
+    /// The id a firmware coroutine gets; it has no host to issue one.
+    pub const FIRMWARE: Self = Self(0);
+
+    pub const fn new(raw: u64) -> Self {
+        Self(raw)
+    }
+
+    pub const fn get(self) -> u64 {
+        self.0
     }
 }
 
-/// Where an instance stopped (`docs/isa.md` §8.3).
+impl core::fmt::Display for InstanceId {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
+/// The per-tick sensor snapshot, frozen for every coroutine in the tick
+/// (`docs/isa.md` §G7).
+///
+/// `f` and `i` are the backend's packed observables, not the image's sensor
+/// tables: a sensor that reads a muscle is resolved through `muscles` instead.
+pub struct SensorsView<'s> {
+    pub f: &'s [f32],
+    pub i: &'s [i32],
+    pub muscles: &'s [f32],
+}
+
+impl<'s> SensorsView<'s> {
+    pub fn new(f: &'s [f32], i: &'s [i32], muscles: &'s [f32]) -> Self {
+        Self { f, i, muscles }
+    }
+}
+
+/// Where a coroutine stopped (`docs/isa.md` §8.3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Status {
     Suspended,
@@ -42,18 +71,18 @@ pub enum Step {
     Waited {
         until: u64,
     },
-    /// The instance raised an interrupt and is parked until the host resolves
+    /// The coroutine raised an interrupt and is parked until the host resolves
     /// it. `pc` is the `INTR` instruction itself; the resume point is `pc + 1`.
     Interrupted {
         reason: u32,
         pc: usize,
     },
-    /// `resume` was called while the instance was still parked on an interrupt.
+    /// `resume` was called while the coroutine was still parked on an interrupt.
     /// Nothing ran; the host forgot to resolve it.
     Parked,
     Halted,
     Faulted(Fault),
-    /// The instance had already terminated; nothing ran.
+    /// The coroutine had already terminated; nothing ran.
     Dead,
 }
 
@@ -71,7 +100,7 @@ cyberspine_diag::codes! {
 }
 
 impl Fault {
-    /// The instruction the instance stopped on. Every fault has one: a fault is
+    /// The instruction the coroutine stopped on. Every fault has one: a fault is
     /// reported after the instruction that could not run, so this is what a
     /// source map turns into a line.
     pub fn pc(self) -> usize {
@@ -81,7 +110,7 @@ impl Fault {
     }
 }
 
-/// The interrupt an instance is parked on (`docs/isa.md` §4.8).
+/// The interrupt a coroutine is parked on (`docs/isa.md` §4.8).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PendingInterrupt {
     /// Index into the image's reason table.
@@ -90,21 +119,25 @@ pub struct PendingInterrupt {
     pub pc: usize,
 }
 
-/// Why an instance could not be released from an interrupt.
+/// Why a coroutine could not be released from an interrupt.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum InterruptError {
-    #[error("the instance is not parked on an interrupt")]
+    #[error("the coroutine is not parked on an interrupt")]
     NotInterrupted,
-    #[error("the instance is parked on reason {expected}, not {given}")]
+    #[error("the coroutine is parked on reason {expected}, not {given}")]
     WrongReason { expected: u32, given: u32 },
 }
 
-/// One coroutine's state.
+/// One runtime instance: a verified image plus everything that changes while it
+/// runs.
 ///
-/// The program is a parameter of [`Instance::resume`] rather than a field, so a
-/// host can keep an instance next to the image it runs without a
-/// self-reference.
-pub struct Instance {
+/// The image is owned rather than borrowed: a coroutine is the unit a host
+/// loads, stops and replaces, and there is no self-reference to maintain.
+pub struct Coroutine {
+    id: InstanceId,
+    action: Box<str>,
+    image: VerifiedImage,
+
     pc: usize,
     regs: Registers,
     vars_f: Box<[f32]>,
@@ -113,20 +146,34 @@ pub struct Instance {
     published: Box<[f32]>,
     pend_mask: Mask,
     publ_mask: Mask,
+
     wake_at: u64,
     status: Status,
     fault: Option<Fault>,
     interrupt: Option<PendingInterrupt>,
 }
 
-impl Instance {
-    pub fn new(prog: &Program<'_>) -> Self {
-        let muscles = prog.muscle_count();
+impl Coroutine {
+    /// A firmware coroutine: id 0 and no action name, because there is no host
+    /// to issue either.
+    pub fn new(image: VerifiedImage) -> Self {
+        Self::with_identity(InstanceId::FIRMWARE, Box::default(), image)
+    }
+
+    /// A hosted coroutine: the id and the action name come from the host, so an
+    /// interrupt can name both without the image carrying a path.
+    pub fn with_identity(id: InstanceId, action: Box<str>, image: VerifiedImage) -> Self {
+        let muscles = image.muscles().len();
+        let vars_f = image.vars_f().iter().map(|var| var.init).collect();
+        let vars_i = image.vars_i().iter().map(|var| var.init).collect();
         Self {
+            id,
+            action,
+            image,
             pc: 0,
             regs: Registers::new(),
-            vars_f: prog.vars_f().iter().map(|var| var.init).collect(),
-            vars_i: prog.vars_i().iter().map(|var| var.init).collect(),
+            vars_f,
+            vars_i,
             pending: vec![0.0; muscles].into_boxed_slice(),
             published: vec![0.0; muscles].into_boxed_slice(),
             pend_mask: Mask::new(muscles),
@@ -138,20 +185,43 @@ impl Instance {
         }
     }
 
-    /// Run until the instance yields, waits, interrupts, halts or faults — or
+    pub fn id(&self) -> InstanceId {
+        self.id
+    }
+
+    pub fn action(&self) -> &str {
+        &self.action
+    }
+
+    pub fn image(&self) -> &VerifiedImage {
+        &self.image
+    }
+
+    pub fn layer(&self) -> u16 {
+        self.image.header().layer
+    }
+
+    /// Run until the coroutine yields, waits, interrupts, halts or faults — or
     /// until the fuel for this resume is spent (`docs/exec.md` §4).
-    pub fn resume(&mut self, prog: &Program<'_>, sensors: &Sensors<'_>, now: u64) -> Step {
+    pub fn resume(&mut self, sensors: &SensorsView<'_>, now: u64, dt: f32) -> Step {
+        let (backend_f, backend_i) = self.image.plan().backend_counts();
         assert!(
-            sensors.f.len() >= prog.sensor_f_count(),
-            "host contract: {} float sensors sampled, {} declared",
+            sensors.f.len() >= backend_f,
+            "host contract: {} float observables sampled, {} planned",
             sensors.f.len(),
-            prog.sensor_f_count()
+            backend_f
         );
         assert!(
-            sensors.i.len() >= prog.sensor_i_count(),
-            "host contract: {} integer sensors sampled, {} declared",
+            sensors.i.len() >= backend_i,
+            "host contract: {} integer observables sampled, {} planned",
             sensors.i.len(),
-            prog.sensor_i_count()
+            backend_i
+        );
+        assert!(
+            sensors.muscles.len() >= self.image.muscles().len(),
+            "host contract: {} muscle read-backs sampled, {} declared",
+            sensors.muscles.len(),
+            self.image.muscles().len()
         );
         match self.status {
             Status::Suspended => {}
@@ -162,15 +232,15 @@ impl Instance {
             Status::Halted | Status::Faulted => return Step::Dead,
         }
 
-        let mut fuel = prog.fuel();
+        let mut fuel = self.image.header().fuel;
         loop {
             if fuel == 0 {
                 return self.fail(Fault::FuelExhausted { pc: self.pc });
             }
             fuel -= 1;
 
-            let insn = prog.code()[self.pc];
-            match self.exec(prog, insn, sensors, now) {
+            let insn = self.image.code()[self.pc];
+            match self.exec(insn, sensors, now, dt) {
                 Flow::Next => self.pc += 1,
                 Flow::Jump(target) => self.pc = target,
                 Flow::Yield => {
@@ -200,7 +270,7 @@ impl Instance {
         }
     }
 
-    /// Release an instance parked on an interrupt (`docs/isa.md` §4.8).
+    /// Release a coroutine parked on an interrupt (`docs/isa.md` §4.8).
     ///
     /// The reason must match the one the host was told about, so a host that
     /// mixes up two interrupts is refused rather than releasing the wrong one.
@@ -210,7 +280,7 @@ impl Instance {
         }
         let pending = self
             .interrupt
-            .expect("an `Interrupted` instance always carries its pending interrupt");
+            .expect("an `Interrupted` coroutine always carries its pending interrupt");
         if pending.reason != reason {
             return Err(InterruptError::WrongReason {
                 expected: pending.reason,
@@ -222,7 +292,7 @@ impl Instance {
         Ok(())
     }
 
-    /// The interrupt this instance is parked on, if any.
+    /// The interrupt this coroutine is parked on, if any.
     pub fn interrupt(&self) -> Option<PendingInterrupt> {
         self.interrupt
     }
@@ -249,18 +319,18 @@ impl Instance {
         self.published.len()
     }
 
-    /// The published command for one muscle, or `None` if this instance has never
-    /// flushed a value for it (`docs/isa.md` §8.2).
+    /// The published command for one muscle, or `None` if this coroutine has
+    /// never flushed a value for it (`docs/isa.md` §8.2).
     ///
-    /// `None` is semantics, not an error: "this instance has no opinion about
+    /// `None` is semantics, not an error: "this coroutine has no opinion about
     /// that muscle" is a state every merge step handles.
     ///
     /// # Panics
     ///
     /// `muscle >= self.muscle_count()`. That is a broken internal invariant, not
     /// a caller error: a `VerifiedImage` cannot address a muscle outside its own
-    /// table (I5), and `Host::load` admits only images whose muscle table equals
-    /// the host's scale.
+    /// table (I5), and the host admits only images whose muscle table equals the
+    /// host's scale.
     pub fn published(&self, muscle: usize) -> Option<f32> {
         self.publ_mask.test(muscle).then(|| self.published[muscle])
     }
@@ -275,6 +345,21 @@ impl Instance {
 
     pub fn vars_i(&self) -> &[i32] {
         &self.vars_i
+    }
+
+    /// Render one reason template against this frozen coroutine.
+    ///
+    /// The loader has already checked the template, so a parse failure here means
+    /// a hand-forged image; the raw text is the honest fallback and the host never
+    /// panics inside `tick`.
+    pub fn render_reason(&self, reason: u32) -> Box<str> {
+        let text = self.image.reason(reason as usize);
+        let vars_f = self.image.vars_f().len() as u32;
+        let vars_i = self.image.vars_i().len() as u32;
+        match StoredTemplate::parse(text, vars_f, vars_i) {
+            Ok(template) => template.render(self).into_boxed_str(),
+            Err(_) => text.into(),
+        }
     }
 
     fn fail(&mut self, fault: Fault) -> Step {
@@ -311,7 +396,7 @@ impl Instance {
         }
     }
 
-    fn exec(&mut self, prog: &Program<'_>, insn: Insn, sensors: &Sensors<'_>, now: u64) -> Flow {
+    fn exec(&mut self, insn: Insn, sensors: &SensorsView<'_>, now: u64, dt: f32) -> Flow {
         match insn.op {
             OpCode::Fmovi => {
                 self.wf(insn.rd, f32::from_bits(insn.imm));
@@ -432,12 +517,19 @@ impl Instance {
             OpCode::Ine => self.jump_if(self.ri(insn.ra) != self.ri(insn.rb), insn),
 
             OpCode::Fsense => {
-                let value = sensors.f[insn.imm_index()];
+                let value = match self.image.plan().f[insn.imm_index()] {
+                    SensorFSource::Backend(observable) => sensors.f[observable],
+                    SensorFSource::Muscle(muscle) => sensors.muscles[muscle],
+                    SensorFSource::Dt => dt,
+                };
                 self.wf(insn.rd, value);
                 Flow::Next
             }
             OpCode::Isense => {
-                let value = sensors.i[insn.imm_index()];
+                let value = match self.image.plan().i[insn.imm_index()] {
+                    SensorISource::Backend(observable) => sensors.i[observable],
+                    SensorISource::Tick => now as i32,
+                };
                 self.wi(insn.rd, value);
                 Flow::Next
             }
@@ -445,7 +537,7 @@ impl Instance {
             OpCode::Yield => Flow::Yield,
             OpCode::Wait => {
                 let seconds = Seconds::new(insn.imm_f32()).expect("the loader validated WAIT");
-                let ticks = ceil_ticks(seconds, prog.hz());
+                let ticks = ceil_ticks(seconds, self.image.header().hz);
                 Flow::Wait(now.saturating_add(ticks))
             }
             // The loader checked that `imm` names a reason row (I9); execution
@@ -496,6 +588,24 @@ impl Instance {
                 Flow::Next
             }
         }
+    }
+}
+
+impl ReasonView for Coroutine {
+    fn f(&self, reg: u8) -> f32 {
+        self.regs.get_f(RegId::new(reg).unwrap_or(RegId::ZERO))
+    }
+
+    fn i(&self, reg: u8) -> i32 {
+        self.regs.get_i(RegId::new(reg).unwrap_or(RegId::ZERO))
+    }
+
+    fn vf(&self, var: u32) -> Option<f32> {
+        self.vars_f.get(var as usize).copied()
+    }
+
+    fn vi(&self, var: u32) -> Option<i32> {
+        self.vars_i.get(var as usize).copied()
     }
 }
 

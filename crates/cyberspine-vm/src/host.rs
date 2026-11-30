@@ -27,12 +27,13 @@
 
 use core::marker::PhantomData;
 
+use std::collections::{HashMap, HashSet};
+
 use cyberspine_core::binfmt::load::VerifiedImage;
-use cyberspine_core::binfmt::plan::{SensorFSource, SensorISource};
-use cyberspine_core::binfmt::reason::{ReasonView, StoredTemplate};
-use cyberspine_core::exec::{Fault, Instance, InterruptError, Program, Sensors, Status, Step};
+use cyberspine_core::exec::{
+    Coroutine, Fault, InstanceId, InterruptError, SensorsView, Status, Step,
+};
 use cyberspine_core::isa::clock::Hz;
-use cyberspine_core::isa::register::RegId;
 use cyberspine_core::rig::{BoundFingerprint, Fingerprint};
 
 use crate::backend::{Backend, BackendError, Shape, Snapshot};
@@ -40,26 +41,9 @@ use crate::backend::{Backend, BackendError, Shape, Snapshot};
 /// How many one-tick command vectors a fresh trace holds.
 pub const DEFAULT_TRACE_CAPACITY: usize = 4096;
 
-/// A stable handle on a loaded instance. Ids are never reused.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct InstanceId(u64);
-
-impl InstanceId {
-    /// The numeric handle, for a host that has to name an instance to a plugin.
-    pub fn get(self) -> u64 {
-        self.0
-    }
-}
-
-impl core::fmt::Display for InstanceId {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(f, "{}", self.0)
-    }
-}
-
 /// Why an instance is gone (`docs/isa.md` §G12).
 ///
-/// Removal is silent by nature — the slot disappears — so the reason has to
+/// Removal is silent by nature — the instance disappears — so the reason has to
 /// outlive it. A fault is a bug signal, never a normal ending: it has to reach
 /// the caller instead of dying with the bookkeeping that drops the instance.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -300,6 +284,15 @@ impl<B: Backend, P: RigPolicy> Host<B, P> {
         self,
         image: VerifiedImage,
     ) -> Result<(Session<B, P>, InstanceId), (Self, LoadError)> {
+        self.load_named(image, Box::default())
+    }
+
+    /// [`Host::load`] with the action name the interrupt should report.
+    pub fn load_named(
+        self,
+        image: VerifiedImage,
+        action: Box<str>,
+    ) -> Result<(Session<B, P>, InstanceId), (Self, LoadError)> {
         let shape = self.backend.shape();
         if let Err(error) = admit::<B, P>(&self.backend, shape, &image) {
             return Err((self, error));
@@ -311,7 +304,9 @@ impl<B: Backend, P: RigPolicy> Host<B, P> {
             shape,
             hz,
             dt: hz.dt(),
-            slots: Vec::new(),
+            coroutines: Vec::new(),
+            silenced: HashSet::new(),
+            pending: HashMap::new(),
             merge_order: Vec::new(),
             faults: Vec::new(),
             interrupts: Vec::new(),
@@ -329,9 +324,9 @@ impl<B: Backend, P: RigPolicy> Host<B, P> {
             trace: Trace::new(0, shape.muscles),
             _policy: PhantomData,
         };
-        // `admit` already passed for this exact image, so the slot push cannot
-        // fail; it goes through the same private path a later `load` uses.
-        let id = session.push(image);
+        // `admit` already passed for this exact image, so the push cannot fail;
+        // it goes through the same private path a later `load` uses.
+        let id = session.push(image, action);
         Ok((session, id))
     }
 }
@@ -370,50 +365,19 @@ fn check_shape(host: Shape, image: Shape) -> Result<(), LoadError> {
     Ok(())
 }
 
-struct Slot {
-    id: InstanceId,
-    layer: u16,
-    image: VerifiedImage,
-    instance: Instance,
-    sensors_f: Vec<f32>,
-    sensors_i: Vec<i32>,
-    /// The sequence number of the interrupt this slot is parked on, if any. It
-    /// is host bookkeeping, not VM state: the instance only knows its reason.
-    pending_seq: Option<u64>,
-    /// Set by [`Session::set_silenced`]: the slot stops contributing to the
-    /// merge while staying alive and adjudicable.
-    silenced: bool,
-}
-
-impl Slot {
-    fn fill(&mut self, rig_f: &[f32], rig_i: &[i32], rig_muscles: &[f32], now: u64, dt: f32) {
-        let plan = self.image.plan();
-        // `zip` rather than indexing: if the plan and the buffers ever disagreed
-        // the fill would truncate instead of panicking, and the disagreement is
-        // already impossible because both come from the same table lengths.
-        for (slot, source) in self.sensors_f.iter_mut().zip(&plan.f) {
-            *slot = match *source {
-                SensorFSource::Backend(observable) => rig_f[observable],
-                SensorFSource::Muscle(muscle) => rig_muscles[muscle],
-                SensorFSource::Dt => dt,
-            };
-        }
-        for (slot, source) in self.sensors_i.iter_mut().zip(&plan.i) {
-            *slot = match *source {
-                SensorISource::Backend(observable) => rig_i[observable],
-                SensorISource::Tick => now as i32,
-            };
-        }
-    }
-}
-
-/// Several instances over one rig, advanced together.
+/// Several coroutines over one rig, advanced together.
 pub struct Session<B: Backend, P: RigPolicy = Strict> {
     backend: B,
     shape: Shape,
     hz: Hz,
     dt: f32,
-    slots: Vec<Slot>,
+    coroutines: Vec<Coroutine>,
+    /// Set by [`Session::set_silenced`]: the coroutine stops contributing to the
+    /// merge while staying alive and adjudicable.
+    silenced: HashSet<InstanceId>,
+    /// The sequence number of the interrupt each parked coroutine is waiting on.
+    /// Host bookkeeping, not VM state: the coroutine only knows its reason.
+    pending: HashMap<InstanceId, u64>,
     merge_order: Vec<usize>,
     faults: Vec<FaultRecord>,
     interrupts: Vec<Interrupt>,
@@ -439,7 +403,7 @@ impl<B: Backend, P: RigPolicy> core::fmt::Debug for Session<B, P> {
             .field("hz", &self.hz)
             .field("shape", &self.shape)
             .field("now", &self.now)
-            .field("instances", &self.slots.len())
+            .field("instances", &self.coroutines.len())
             .finish_non_exhaustive()
     }
 }
@@ -451,6 +415,18 @@ impl<B: Backend, P: RigPolicy> Session<B, P> {
     /// with the backend's shape and with the identity policy. Names became
     /// indices at assembly time, so nothing here compares strings.
     pub fn load(&mut self, image: VerifiedImage) -> Result<InstanceId, LoadError> {
+        self.load_named(image, Box::default())
+    }
+
+    /// Load another action and remember the name it was loaded under.
+    ///
+    /// The name is what an interrupt reports; the image itself only carries the
+    /// bytes and the source map, not the path the host found it at.
+    pub fn load_named(
+        &mut self,
+        image: VerifiedImage,
+        action: Box<str>,
+    ) -> Result<InstanceId, LoadError> {
         admit::<B, P>(&self.backend, self.shape, &image)?;
         let hz = image.header().hz;
         if hz != self.hz {
@@ -459,28 +435,16 @@ impl<B: Backend, P: RigPolicy> Session<B, P> {
                 host: self.hz.get(),
             });
         }
-        Ok(self.push(image))
+        Ok(self.push(image, action))
     }
 
     /// Admit an image whose checks have already passed.
-    fn push(&mut self, image: VerifiedImage) -> InstanceId {
-        let instance = {
-            let program = Program::new(&image);
-            Instance::new(&program)
-        };
-        let id = InstanceId(self.next_id);
+    fn push(&mut self, image: VerifiedImage, action: Box<str>) -> InstanceId {
+        let id = InstanceId::new(self.next_id);
         self.next_id += 1;
 
-        self.slots.push(Slot {
-            id,
-            layer: image.header().layer,
-            sensors_f: vec![0.0; image.sensors_f().len()],
-            sensors_i: vec![0; image.sensors_i().len()],
-            image,
-            instance,
-            pending_seq: None,
-            silenced: false,
-        });
+        self.coroutines
+            .push(Coroutine::with_identity(id, action, image));
         self.rebuild_merge_order();
         id
     }
@@ -558,7 +522,7 @@ impl<B: Backend, P: RigPolicy> Session<B, P> {
     }
 
     pub fn instances(&self) -> usize {
-        self.slots.len()
+        self.coroutines.len()
     }
 
     /// No instances at all — everything halted or faulted.
@@ -567,14 +531,13 @@ impl<B: Backend, P: RigPolicy> Session<B, P> {
     /// needs driving. A caller uses this to decide whether to keep a frame loop
     /// running, not to skip [`Session::tick`].
     pub fn is_idle(&self) -> bool {
-        self.slots.is_empty()
+        self.coroutines.is_empty()
     }
 
-    pub fn instance(&self, id: InstanceId) -> Option<&Instance> {
-        self.slots
+    pub fn instance(&self, id: InstanceId) -> Option<&Coroutine> {
+        self.coroutines
             .iter()
-            .find(|slot| slot.id == id)
-            .map(|slot| &slot.instance)
+            .find(|coroutine| coroutine.id() == id)
     }
 
     pub fn backend(&self) -> &B {
@@ -656,10 +619,10 @@ impl<B: Backend, P: RigPolicy> Session<B, P> {
 
     /// Instances parked on an interrupt, in load order.
     pub fn parked(&self) -> Vec<InstanceId> {
-        self.slots
+        self.coroutines
             .iter()
-            .filter(|slot| slot.instance.status() == Status::Interrupted)
-            .map(|slot| slot.id)
+            .filter(|coroutine| coroutine.status() == Status::Interrupted)
+            .map(|coroutine| coroutine.id())
             .collect()
     }
 
@@ -672,36 +635,37 @@ impl<B: Backend, P: RigPolicy> Session<B, P> {
     ///
     /// [`Ruling::Finished`] is the S1 contract: `Continue` releases the instance,
     /// `Stop` removes it and its state, and the ticket is consumed either way.
-    /// A stale ticket stays harmless because `seq` is checked against the slot.
+    /// A stale ticket stays harmless because `seq` is checked against the parked instance.
     pub fn resolve(
         &mut self,
         interrupt: Interrupt,
         ruling: Ruling,
     ) -> Result<Resolution, DecideError> {
         let index = self
-            .slots
+            .coroutines
             .iter()
-            .position(|slot| slot.id == interrupt.instance)
+            .position(|coroutine| coroutine.id() == interrupt.instance)
             .ok_or(DecideError::UnknownInstance(interrupt.instance))?;
-        if self.slots[index].pending_seq != Some(interrupt.seq) {
+        if self.pending.get(&interrupt.instance).copied() != Some(interrupt.seq) {
             return Err(DecideError::Stale);
         }
 
         match ruling {
             Ruling::Unfinished => {
-                // `pending_seq` is set when the instance turns `Interrupted` and
+                // `pending` is set when the coroutine turns `Interrupted` and
                 // cleared when it leaves, so the check above already proves it.
-                debug_assert_eq!(self.slots[index].instance.status(), Status::Interrupted);
+                debug_assert_eq!(self.coroutines[index].status(), Status::Interrupted);
                 Ok(Resolution::Parked(interrupt))
             }
             Ruling::Finished(Verdict::Continue) => {
-                let slot = &mut self.slots[index];
-                slot.instance.resume_interrupted(interrupt.reason_id)?;
-                slot.pending_seq = None;
+                self.coroutines[index].resume_interrupted(interrupt.reason_id)?;
+                self.pending.remove(&interrupt.instance);
                 Ok(Resolution::Settled)
             }
             Ruling::Finished(Verdict::Stop) => {
-                self.slots.remove(index);
+                self.coroutines.remove(index);
+                self.pending.remove(&interrupt.instance);
+                self.silenced.remove(&interrupt.instance);
                 self.interrupts
                     .retain(|pending| pending.instance != interrupt.instance);
                 self.rebuild_merge_order();
@@ -715,11 +679,13 @@ impl<B: Backend, P: RigPolicy> Session<B, P> {
     /// This is what "stop and switch actions" is built from: unload the one that
     /// is done, then [`Session::load`] the next.
     pub fn unload(&mut self, id: InstanceId) -> bool {
-        let before = self.slots.len();
-        self.slots.retain(|slot| slot.id != id);
-        if self.slots.len() == before {
+        let before = self.coroutines.len();
+        self.coroutines.retain(|coroutine| coroutine.id() != id);
+        if self.coroutines.len() == before {
             return false;
         }
+        self.pending.remove(&id);
+        self.silenced.remove(&id);
         self.interrupts.retain(|pending| pending.instance != id);
         self.rebuild_merge_order();
         true
@@ -738,10 +704,14 @@ impl<B: Backend, P: RigPolicy> Session<B, P> {
     ///
     /// Returns whether the instance exists.
     pub fn set_silenced(&mut self, id: InstanceId, silenced: bool) -> bool {
-        let Some(slot) = self.slots.iter_mut().find(|slot| slot.id == id) else {
+        if !self.coroutines.iter().any(|coroutine| coroutine.id() == id) {
             return false;
-        };
-        slot.silenced = silenced;
+        }
+        if silenced {
+            self.silenced.insert(id);
+        } else {
+            self.silenced.remove(&id);
+        }
         true
     }
 
@@ -761,46 +731,33 @@ impl<B: Backend, P: RigPolicy> Session<B, P> {
     fn resume_due(&mut self) {
         let now = self.now;
         let dt = self.dt;
-        let rig_f = &self.rig_f;
-        let rig_i = &self.rig_i;
-        let rig_muscles = &self.rig_muscles;
+        let sensors = SensorsView::new(&self.rig_f, &self.rig_i, &self.rig_muscles);
         let mut next_seq = self.next_seq;
         let mut interrupts = Vec::new();
+        let mut pending = Vec::new();
 
-        for slot in &mut self.slots {
-            // A parked instance is not resumed: its verdict has not arrived.
-            if slot.instance.status() == Status::Interrupted {
+        for coroutine in &mut self.coroutines {
+            // A parked coroutine is not resumed: its verdict has not arrived.
+            if coroutine.status() == Status::Interrupted {
                 continue;
             }
-            if slot.instance.wake_at() > now {
+            if coroutine.wake_at() > now {
                 continue;
             }
-            slot.fill(rig_f, rig_i, rig_muscles, now, dt);
-
-            let Slot {
-                id,
-                image,
-                instance,
-                sensors_f,
-                sensors_i,
-                pending_seq,
-                ..
-            } = slot;
-            let program = Program::new(image);
-            let step = instance.resume(&program, &Sensors::new(sensors_f, sensors_i), now);
+            let step = coroutine.resume(&sensors, now, dt);
             let Step::Interrupted { reason, pc } = step else {
                 continue;
             };
 
-            // The instance is frozen from here until it is answered, so this is
+            // The coroutine is frozen from here until it is answered, so this is
             // the one moment the template and the values agree.
-            let format: Box<str> = image.reason(reason as usize).into();
-            let reason_text = render_reason(image, instance, reason);
+            let format: Box<str> = coroutine.image().reason(reason as usize).into();
+            let reason_text = coroutine.render_reason(reason);
             let seq = next_seq;
             next_seq += 1;
-            *pending_seq = Some(seq);
+            pending.push((coroutine.id(), seq));
             interrupts.push(Interrupt {
-                instance: *id,
+                instance: coroutine.id(),
                 pc,
                 tick: now,
                 format,
@@ -810,6 +767,9 @@ impl<B: Backend, P: RigPolicy> Session<B, P> {
             });
         }
 
+        for (id, seq) in pending {
+            self.pending.insert(id, seq);
+        }
         self.next_seq = next_seq;
         self.interrupts.extend(interrupts);
     }
@@ -819,19 +779,18 @@ impl<B: Backend, P: RigPolicy> Session<B, P> {
     fn merge(&mut self) {
         self.merged.fill(None);
         for &index in &self.merge_order {
-            let slot = &self.slots[index];
-            // A silenced slot is alive and adjudicable, but unheard: the body
-            // keeps the last command for every muscle it no longer claims.
-            if slot.silenced {
+            let coroutine = &self.coroutines[index];
+            // A silenced coroutine is alive and adjudicable, but unheard: the
+            // body keeps the last command for every muscle it no longer claims.
+            if self.silenced.contains(&coroutine.id()) {
                 continue;
             }
-            let instance = &slot.instance;
             // G12: a fault takes its contributions with it, in the same tick.
-            if instance.status() == Status::Faulted {
+            if coroutine.status() == Status::Faulted {
                 continue;
             }
             for (muscle, slot) in self.merged.iter_mut().enumerate() {
-                if let Some(value) = instance.published(muscle) {
+                if let Some(value) = coroutine.published(muscle) {
                     *slot = Some(value);
                 }
             }
@@ -841,80 +800,35 @@ impl<B: Backend, P: RigPolicy> Session<B, P> {
     /// Drop the instances that ended this tick, keeping their reasons.
     ///
     /// `Halted` is a normal ending. `Faulted` is a bug signal, and this is the
-    /// last moment its reason exists — the slot is about to disappear
+    /// last moment its reason exists — the instance is about to disappear
     /// (`docs/isa.md` §G12).
     fn remove_terminated(&mut self) {
-        let before = self.slots.len();
+        let before = self.coroutines.len();
         let mut faults = Vec::new();
-        self.slots.retain(|slot| {
-            // A parked instance is alive and waiting for a verdict, not gone.
-            if matches!(
-                slot.instance.status(),
-                Status::Suspended | Status::Interrupted
-            ) {
+        self.coroutines.retain(|coroutine| {
+            // A parked coroutine is alive and waiting for a verdict, not gone.
+            if matches!(coroutine.status(), Status::Suspended | Status::Interrupted) {
                 return true;
             }
-            if let Some(fault) = slot.instance.fault() {
+            if let Some(fault) = coroutine.fault() {
                 faults.push(FaultRecord {
-                    instance: slot.id,
+                    instance: coroutine.id(),
                     fault,
                 });
             }
             false
         });
         self.faults.append(&mut faults);
-        if self.slots.len() != before {
+        if self.coroutines.len() != before {
             self.rebuild_merge_order();
         }
     }
 
     fn rebuild_merge_order(&mut self) {
         self.merge_order.clear();
-        self.merge_order.extend(0..self.slots.len());
+        self.merge_order.extend(0..self.coroutines.len());
         self.merge_order
-            .sort_by_key(|&index| self.slots[index].layer);
-    }
-}
-
-/// Render one reason template against the frozen instance.
-///
-/// The loader has already checked the template, so a parse failure here means a
-/// hand-forged image; the raw text is the honest fallback and the host never
-/// panics inside `tick`.
-fn render_reason(image: &VerifiedImage, instance: &Instance, reason: u32) -> Box<str> {
-    let text = image.reason(reason as usize);
-    let vars_f = image.vars_f().len() as u32;
-    let vars_i = image.vars_i().len() as u32;
-    match StoredTemplate::parse(text, vars_f, vars_i) {
-        Ok(template) => template.render(&InstanceView { instance }).into_boxed_str(),
-        Err(_) => text.into(),
-    }
-}
-
-/// The value side of a reason template: one frozen instance.
-struct InstanceView<'a> {
-    instance: &'a Instance,
-}
-
-impl ReasonView for InstanceView<'_> {
-    fn f(&self, reg: u8) -> f32 {
-        self.instance
-            .registers()
-            .get_f(RegId::new(reg).unwrap_or(RegId::ZERO))
-    }
-
-    fn i(&self, reg: u8) -> i32 {
-        self.instance
-            .registers()
-            .get_i(RegId::new(reg).unwrap_or(RegId::ZERO))
-    }
-
-    fn vf(&self, var: u32) -> Option<f32> {
-        self.instance.vars_f().get(var as usize).copied()
-    }
-
-    fn vi(&self, var: u32) -> Option<i32> {
-        self.instance.vars_i().get(var as usize).copied()
+            .sort_by_key(|&index| self.coroutines[index].layer());
     }
 }
 

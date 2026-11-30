@@ -3,7 +3,7 @@
 
 use cyberspine_core::binfmt::load::{LoadError, VerifiedImage};
 use cyberspine_core::binfmt::reason::{ReasonView, SourceTemplate, StoredTemplate, TemplateError};
-use cyberspine_core::exec::{Instance, InterruptError, Program, Sensors, Status, Step};
+use cyberspine_core::exec::{Coroutine, InterruptError, SensorsView, Status, Step};
 use cyberspine_core::isa::OpCode;
 use cyberspine_testkit::{action, halt, intr, rig, verified};
 
@@ -150,8 +150,8 @@ fn interrupt_image(reason: &str) -> VerifiedImage {
 }
 
 /// `action` always appends `dt` and `tick`, so an instance needs one of each.
-fn sensors() -> Sensors<'static> {
-    Sensors::new(&[0.0], &[0])
+fn sensors() -> SensorsView<'static> {
+    SensorsView::new(&[0.0], &[0], &[])
 }
 
 #[test]
@@ -209,17 +209,16 @@ fn a_stored_template_naming_a_variable_is_refused_at_load() {
 #[test]
 fn an_intr_parks_until_the_host_answers() {
     let image = interrupt_image("why={f1}");
-    let program = Program::new(&image);
-    let mut instance = Instance::new(&program);
+    let mut instance = Coroutine::new(image.clone());
 
     assert_eq!(
-        instance.resume(&program, &sensors(), 3),
+        instance.resume(&sensors(), 3, 0.0),
         Step::Interrupted { reason: 0, pc: 0 }
     );
     assert_eq!(instance.status(), Status::Interrupted);
     assert_eq!(instance.interrupt().map(|pending| pending.reason), Some(0));
 
-    assert_eq!(instance.resume(&program, &sensors(), 4), Step::Parked);
+    assert_eq!(instance.resume(&sensors(), 4, 0.0), Step::Parked);
     assert_eq!(
         instance.pc(),
         1,
@@ -230,15 +229,14 @@ fn an_intr_parks_until_the_host_answers() {
         .resume_interrupted(0)
         .expect("the host answers the reason it was told about");
     assert_eq!(instance.status(), Status::Suspended);
-    assert_eq!(instance.resume(&program, &sensors(), 5), Step::Halted);
+    assert_eq!(instance.resume(&sensors(), 5, 0.0), Step::Halted);
 }
 
 #[test]
 fn answering_the_wrong_reason_is_refused() {
     let image = interrupt_image("why");
-    let program = Program::new(&image);
-    let mut instance = Instance::new(&program);
-    instance.resume(&program, &sensors(), 0);
+    let mut instance = Coroutine::new(image.clone());
+    instance.resume(&sensors(), 0, 0.0);
 
     assert_eq!(
         instance.resume_interrupted(9),
@@ -257,8 +255,7 @@ fn answering_the_wrong_reason_is_refused() {
 #[test]
 fn a_running_instance_cannot_be_answered() {
     let image = interrupt_image("why");
-    let program = Program::new(&image);
-    let mut instance = Instance::new(&program);
+    let mut instance = Coroutine::new(image.clone());
 
     assert_eq!(
         instance.resume_interrupted(0),

@@ -12,7 +12,7 @@ use std::path::PathBuf;
 
 use cyberspine_core::binfmt::image::{Image, SensorSource};
 use cyberspine_core::binfmt::load::VerifiedImage;
-use cyberspine_core::exec::Sensors;
+use cyberspine_core::exec::SensorsView;
 use cyberspine_core::isa::register::RegId;
 use cyberspine_core::isa::{Insn, OpCode};
 use cyberspine_core::rig::{Name, Rig};
@@ -157,8 +157,8 @@ pub fn var_set(index: usize, ra: u8) -> Insn {
 }
 
 /// No sensors at all: for the tests that never `FSENSE`.
-pub fn no_sensors() -> Sensors<'static> {
-    Sensors::new(&[], &[])
+pub fn no_sensors() -> SensorsView<'static> {
+    SensorsView::new(&[], &[], &[])
 }
 
 /// An image with the given code and no metadata.

@@ -19,7 +19,7 @@ use cortex_m_semihosting::hprintln;
 
 use cyberspine_core::binfmt::image::Image;
 use cyberspine_core::binfmt::load::VerifiedImage;
-use cyberspine_core::exec::{Fault, Instance, Program, Sensors, Step};
+use cyberspine_core::exec::{Coroutine, Fault, SensorsView, Step};
 use cyberspine_core::isa::register::RegId;
 use cyberspine_core::isa::{Insn, OpCode};
 use cyberspine_core::rig::Name;
@@ -143,10 +143,9 @@ fn check_arithmetic() {
         halt(),
     ]);
     let image = VerifiedImage::verify(image).expect("the fixture is a legal image");
-    let program = Program::new(&image);
-    let mut instance = Instance::new(&program);
+    let mut instance = Coroutine::new(image);
     assert_eq!(
-        instance.resume(&program, &Sensors::new(&[], &[]), 0),
+        instance.resume(&SensorsView::new(&[], &[], &[]), 0, 0.0),
         Step::Halted
     );
 
@@ -185,10 +184,9 @@ fn check_control() {
         halt(),
     ]);
     let image = VerifiedImage::verify(image).expect("the fixture is a legal image");
-    let program = Program::new(&image);
-    let mut instance = Instance::new(&program);
+    let mut instance = Coroutine::new(image);
     assert_eq!(
-        instance.resume(&program, &Sensors::new(&[], &[]), 0),
+        instance.resume(&SensorsView::new(&[], &[], &[]), 0, 0.0),
         Step::Halted
     );
     assert_eq!(instance.registers().get_i(reg(1)), 0);
@@ -207,12 +205,11 @@ fn check_commands() {
     ]);
     image.push_muscle(&muscle_name("m0"));
     let image = VerifiedImage::verify(image).expect("the fixture is a legal image");
-    let program = Program::new(&image);
-    let mut instance = Instance::new(&program);
+    let mut instance = Coroutine::new(image);
 
     let sensed = [0.0];
     assert_eq!(
-        instance.resume(&program, &Sensors::new(&sensed, &[]), 0),
+        instance.resume(&SensorsView::new(&[], &[], &sensed), 0, 0.0),
         Step::Halted
     );
     assert_eq!(instance.muscle_count(), 1);
@@ -227,11 +224,10 @@ fn check_suspend() {
         halt(),
     ]);
     let image = VerifiedImage::verify(image).expect("the fixture is a legal image");
-    let program = Program::new(&image);
-    let mut instance = Instance::new(&program);
+    let mut instance = Coroutine::new(image);
 
     assert_eq!(
-        instance.resume(&program, &Sensors::new(&[], &[]), 100),
+        instance.resume(&SensorsView::new(&[], &[], &[]), 100, 0.0),
         Step::Yielded
     );
     assert_eq!(
@@ -240,13 +236,13 @@ fn check_suspend() {
         "registers survive a suspend"
     );
 
-    match instance.resume(&program, &Sensors::new(&[], &[]), 100) {
+    match instance.resume(&SensorsView::new(&[], &[], &[]), 100, 0.0) {
         Step::Waited { until } => assert_eq!(until, 119, "f32(0.3) at 60 Hz is 19 ticks"),
         other => panic!("expected a wait, got {other:?}"),
     }
 
     assert_eq!(
-        instance.resume(&program, &Sensors::new(&[], &[]), 119),
+        instance.resume(&SensorsView::new(&[], &[], &[]), 119, 0.0),
         Step::Halted
     );
 }
@@ -260,11 +256,10 @@ fn check_fuel() {
     ]);
     image.header_mut().fuel = 2;
     let image = VerifiedImage::verify(image).expect("the fixture is a legal image");
-    let program = Program::new(&image);
-    let mut instance = Instance::new(&program);
+    let mut instance = Coroutine::new(image);
 
     assert_eq!(
-        instance.resume(&program, &Sensors::new(&[], &[]), 0),
+        instance.resume(&SensorsView::new(&[], &[], &[]), 0, 0.0),
         Step::Faulted(Fault::FuelExhausted { pc: 2 })
     );
 }

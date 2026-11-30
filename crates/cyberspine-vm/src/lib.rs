@@ -22,10 +22,9 @@ pub mod host;
 pub mod io;
 
 pub use backend::{Backend, BackendError, Shape, Snapshot};
-pub use cyberspine_core::exec::Fault;
+pub use cyberspine_core::exec::{Coroutine, Fault, InstanceId};
 pub use dummy::{Call, DummyBackend};
 pub use host::{
-    DEFAULT_TRACE_CAPACITY, DecideError, FaultRecord, Host, InstanceId, Interrupt, LoadError,
-    Permissive, Resolution, RigPolicy, Ruling, Session, ShapeOnly, Strict, TickRef, TraceIter,
-    Verdict,
+    DEFAULT_TRACE_CAPACITY, DecideError, FaultRecord, Host, Interrupt, LoadError, Permissive,
+    Resolution, RigPolicy, Ruling, Session, ShapeOnly, Strict, TickRef, TraceIter, Verdict,
 };

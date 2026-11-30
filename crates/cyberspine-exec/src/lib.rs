@@ -1,4 +1,4 @@
-//! The execution core: instance state, the `resume` loop, fuel and `WAIT`
+//! The execution core: coroutine state, the `resume` loop, fuel and `WAIT`
 //! (`docs/exec.md`).
 //!
 //! `#![no_std]` with only `alloc`: this is the half that runs on the device. It
@@ -9,9 +9,9 @@
 
 extern crate alloc;
 
-pub mod instance;
-pub mod program;
+pub mod coroutine;
 pub mod registers;
 
-pub use instance::{Fault, Instance, InterruptError, PendingInterrupt, Sensors, Status, Step};
-pub use program::Program;
+pub use coroutine::{
+    Coroutine, Fault, InstanceId, InterruptError, PendingInterrupt, SensorsView, Status, Step,
+};

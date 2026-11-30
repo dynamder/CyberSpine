@@ -454,7 +454,7 @@ cyinevm -i interrupt.csp --replay run.jsonl --trace
 | 模板解析 / 渲染 / 校验 | [`crates/cyberspine-binfmt/src/reason.rs`](../crates/cyberspine-binfmt/src/reason.rs) |
 | `reasons` 表、头字段、M7/I9 | [`crates/cyberspine-binfmt/src/image.rs`](../crates/cyberspine-binfmt/src/image.rs)、[`load.rs`](../crates/cyberspine-binfmt/src/load.rs) |
 | 字符串操作数、模板改写、reason 表 | [`crates/cyberspine-asm/src/assembler.rs`](../crates/cyberspine-asm/src/assembler.rs)、[`text.rs`](../crates/cyberspine-asm/src/assembler/text.rs) |
-| 状态机、`resume_interrupted` | [`crates/cyberspine-exec/src/instance.rs`](../crates/cyberspine-exec/src/instance.rs) |
+| 状态机、`resume_interrupted` | [`crates/cyberspine-exec/src/coroutine.rs`](../crates/cyberspine-exec/src/coroutine.rs) |
 | 渲染、票据、`resolve` / `unload` / `parked`、静默 | [`crates/cyberspine-vm/src/host.rs`](../crates/cyberspine-vm/src/host.rs) |
 | 裁决流、`InterruptEvent` / `Ruling` / `Action` / `Batch` / `Arbiter` | [`crates/cyberspine-arbiter/src/lib.rs`](../crates/cyberspine-arbiter/src/lib.rs) |
 | 帧头（`CSPB` / `CSPA` 共用） | [`crates/cyberspine-frame/src/lib.rs`](../crates/cyberspine-frame/src/lib.rs) |

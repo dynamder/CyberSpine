@@ -34,7 +34,7 @@ impl<B: Backend, P: RigPolicy> Run<B, P> {
     ) -> Result<(Self, InstanceId), (Host<B, P>, LoadError)> {
         let mut registry = Registry::new(&image);
         let identity = Identity::of(&image);
-        let (session, id) = host.load(image)?;
+        let (session, id) = host.load_named(image, action.clone())?;
         registry.push(id, identity, action);
         Ok((Self { session, registry }, id))
     }
@@ -46,7 +46,7 @@ impl<B: Backend, P: RigPolicy> Run<B, P> {
         action: Box<str>,
     ) -> Result<InstanceId, LoadError> {
         let identity = Identity::of(&image);
-        let id = self.session.load(image)?;
+        let id = self.session.load_named(image, action.clone())?;
         self.registry.push(id, identity, action);
         Ok(id)
     }
