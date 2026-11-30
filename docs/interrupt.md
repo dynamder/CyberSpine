@@ -1,7 +1,7 @@
 # 中断：设计规范
 
 状态：**S1、S2、S2+、S3 全部已实现；一个可运行示例见 §14**
-依赖：[`isa.md`](isa.md) §4.8、[`binfmt.md`](binfmt.md) §6.6、[`exec.md`](exec.md) §3、[`runtime.md`](runtime.md)
+依赖：[`isa.md`](isa.md) §4.8、[`binfmt.md`](binfmt.md) §6.6、[`exec.md`](exec.md) §3、[`vm.md`](vm.md)
 范围：guest 发起的中断、原因模板、宿主裁决 API、仲裁器边界、动态动作集合、完整示例
 
 ---
@@ -21,7 +21,7 @@
 
 | 部分 | 内容 | 状态 |
 |---|---|---|
-| **S1** | `INTR`、原因模板与插值、镜像 reason 表、`Vm` 的 take/unload/parked、`cyinevm` 多镜像与内置策略 | 已实现 |
+| **S1** | `INTR`、原因模板与插值、镜像 reason 表、`Runtime` 的 take/unload/parked、`cyinevm` 多镜像与内置策略 | 已实现 |
 | **S2** | `Ruling` / `Completion` / `Operation`、裁决流、`cyberspine-arbiter`、linked 打包、`--interrupt` / `--actions` | 已实现 |
 | **S2+** | dylib 打包、`Switch` 与动态动作解析、`Silence` / `Restore` | 已实现 |
 | **S3** | RPC 仲裁器、非阻塞工作线程、`--decisions` / `--replay` | 已实现 |
@@ -56,7 +56,7 @@ INTR reason ──▶ Parked ──▶ 票据 + 在途表 ──▶ 仲裁器（
 ```
 
 - VM 只负责**挂起、交出票据、校验票据仍有效**；
-- `Vm` 负责**渲染原因、排队票据、应用裁决**；
+- `Runtime` 负责**渲染原因、排队票据、应用裁决**；
 - 宿主只维护**在途票据表**，把仲裁器回来的裁决逐条应用：先 `operations`，再 `completion`；
 - 仲裁器只看到事件、只回 `Ruling`，读改不到实例状态。
 
@@ -134,7 +134,7 @@ INTR "obstacle: x={f3:.2} speed={f5:.2} state={vi:state} {{v2}}"
 
 ### 4.4 渲染
 
-- **在宿主**，于 `Vm` 观察到 `Step::Parked { reason, pc }` 的瞬间完成。此时实例已冻结，所以取到的
+- **在宿主**，于 `Runtime` 观察到 `Step::Parked { reason, pc }` 的瞬间完成。此时实例已冻结，所以取到的
   就是中断点的值。
 - f32 用最短往返 `Display`，`.K` 用定点；i32 十进制；越界变量渲染为 `<missing>`，绝不 panic。
 - 事件同时携带：
@@ -178,8 +178,8 @@ pub(crate) fn poll(
     now: u64,
 ) -> Poll;   // Poll { effects, reports, decisions }
 
-// Vm：唯一应用效果的层
-pub fn tick(&mut self) -> Result<Vec<Report>, VmError>;
+// Runtime：唯一应用效果的层
+pub fn tick(&mut self) -> Result<Vec<Report>, RuntimeError>;
 ```
 
 - **票据（token）语义**：`TicketId` 由 `Arbitration` 分配，`Decision` 必须原样回传。票据表在
@@ -216,7 +216,7 @@ enum Effect {
 - `Resume` / `Silence` / `Restore` 指向已不存在的实例时报告 `Report::Carry` / `Report::Action`，
   不破坏票表。
 
-实现：[`crates/cyberspine-vm/src/vm.rs`](../crates/cyberspine-vm/src/vm.rs)。
+实现：[`crates/cyberspine-runtime/src/runtime.rs`](../crates/cyberspine-runtime/src/runtime.rs)。
 
 ---
 
@@ -351,7 +351,7 @@ RPC 服务端每个连接一个任务：静默的连接不占住服务，宿主�
 
 - `failure`：VM 为所有在途票按 `Fallback`（`--on-interrupt`，默认 `Stop`）结清，
   VM 不终止；但整场运行不再可信（之后每个 `INTR` 都被迫走兜底），所以
-  `cyinevm` 以 **exit 5** 结束（`runtime.md` §1 的环境失败）。
+  `cyinevm` 以 **exit 5** 结束（`vm.md` §1 的环境失败）。
 - 动作装载失败：报错并跳过该动作，`completion` 照常执行；`Load` + `Stop` 的 `Switch` 因此
   fail-closed 成"没有新动作、旧实例已停止"。
 - 仲裁器与 backend 同级可信；它只能回 `Ruling`，读改不到实例状态。
@@ -382,8 +382,8 @@ pub trait ActionResolver {
 
 - CLI 的实现是"目录 + 文件名"：名字必须是单个路径分量（拒绝 `/`、`\`、`..`），再交给
   `read_image`。这是卫生规则，不是安全边界——仲裁器与 body 同级可信。
-- `Load` 由 VM 执行：解析 → 读文件 + loader → `Vm::load`。装载失败时跳过该操作，
-  `completion` 照常执行。`Arbitration::poll` 产出 `Effect::Load`，`Vm::tick` 的 `apply` 是唯一
+- `Load` 由 VM 执行：解析 → 读文件 + loader → `Runtime::load`。装载失败时跳过该操作，
+  `completion` 照常执行。`Arbitration::poll` 产出 `Effect::Load`，`Runtime::tick` 的 `apply` 是唯一
   执行点，`cyinevm` 和 maze 示例共用它。
 - 不通过 MessagePack 传镜像字节：动作集合在任一瞬时是确定的，用引用 + 宿主解析即可。
 
@@ -428,7 +428,7 @@ cyinevm -i interrupt.csp --replay run.jsonl --trace
 - `--decisions <PATH>` 记录每一轮裁决；`--replay <PATH>` 用记录代替仲裁器。
 - 内置仲裁器是 `Unfinished` 恒不出现的特例，不是链的简化版。
 - 中断报告走 stderr（实例、路径、pc、tick、插值后的原因）；退出码不变。
-- maze 与 `cyinevm` 共用 [`cyberspine-vm`](../crates/cyberspine-vm) 的在途表/动作/兜底逻辑；
+- maze 与 `cyinevm` 共用 [`cyberspine-runtime`](../crates/cyberspine-runtime) 的在途表/动作/兜底逻辑；
   maze 只是把同一份 `Report` 画到屏幕上，并在 `--headless` 时打到 stderr。
 
 ---
@@ -452,17 +452,17 @@ cyinevm -i interrupt.csp --replay run.jsonl --trace
 | `reasons` 表、头字段、M7/I9 | [`crates/cyberspine-binfmt/src/image.rs`](../crates/cyberspine-binfmt/src/image.rs)、[`load.rs`](../crates/cyberspine-binfmt/src/load.rs) |
 | 字符串操作数、模板改写、reason 表 | [`crates/cyberspine-asm/src/assembler.rs`](../crates/cyberspine-asm/src/assembler.rs)、[`text.rs`](../crates/cyberspine-asm/src/assembler/text.rs) |
 | 状态机、`resume_interrupted` | [`crates/cyberspine-exec/src/coroutine.rs`](../crates/cyberspine-exec/src/coroutine.rs) |
-| 渲染、tick、效果分发、`load` / `stop` | [`crates/cyberspine-vm/src/vm.rs`](../crates/cyberspine-vm/src/vm.rs) |
+| 渲染、tick、效果分发、`load` / `stop` | [`crates/cyberspine-runtime/src/runtime.rs`](../crates/cyberspine-runtime/src/runtime.rs) |
 | 裁决流、`InterruptEvent` / `Ruling` / `Operation` / `Batch` / `Arbiter` | [`crates/cyberspine-arbiter/src/lib.rs`](../crates/cyberspine-arbiter/src/lib.rs) |
 | 帧头（`CSPB` / `CSPA` 共用） | [`crates/cyberspine-frame/src/lib.rs`](../crates/cyberspine-frame/src/lib.rs) |
 | ABI、dylib、rpc、线上消息 | [`crates/cyberspine-plugin/src/`](../crates/cyberspine-plugin/src/) 的 `abi.rs` / `dylib.rs` / `rpc.rs`、[`server.rs`](../crates/cyberspine-plugin/src/server.rs)；arbiter 的消息在 [`crates/cyberspine-arbiter/src/wire.rs`](../crates/cyberspine-arbiter/src/wire.rs) |
-| 在途票据表、`failure` 兜底、动作应用 | [`crates/cyberspine-vm/src/arbitration.rs`](../crates/cyberspine-vm/src/arbitration.rs) |
-| 装载账本（`InstanceId`） | [`crates/cyberspine-vm/src/records.rs`](../crates/cyberspine-vm/src/records.rs) |
-| 装载与登记：一个 VM + 它的实例表 | [`crates/cyberspine-vm/src/vm.rs`](../crates/cyberspine-vm/src/vm.rs) |
-| 宿主观测流 `Report` | [`crates/cyberspine-vm/src/report.rs`](../crates/cyberspine-vm/src/report.rs) |
-| 动作目录 | [`crates/cyberspine-vm/src/actions.rs`](../crates/cyberspine-vm/src/actions.rs) |
-| 决策日志与重放 | [`crates/cyberspine-vm/src/decisions.rs`](../crates/cyberspine-vm/src/decisions.rs) |
-| `--interrupt` / `--actions` / `--decisions` 的 CLI 接线 | [`crates/cyberspine-runtime/src/run.rs`](../crates/cyberspine-runtime/src/run.rs)、[`cli.rs`](../crates/cyberspine-runtime/src/cli.rs) |
+| 在途票据表、`failure` 兜底、动作应用 | [`crates/cyberspine-runtime/src/arbitration.rs`](../crates/cyberspine-runtime/src/arbitration.rs) |
+| 装载账本（`InstanceId`） | [`crates/cyberspine-runtime/src/records.rs`](../crates/cyberspine-runtime/src/records.rs) |
+| 装载与登记：一个 VM + 它的实例表 | [`crates/cyberspine-runtime/src/runtime.rs`](../crates/cyberspine-runtime/src/runtime.rs) |
+| 宿主观测流 `Report` | [`crates/cyberspine-runtime/src/report.rs`](../crates/cyberspine-runtime/src/report.rs) |
+| 动作目录 | [`crates/cyberspine-runtime/src/actions.rs`](../crates/cyberspine-runtime/src/actions.rs) |
+| 决策日志与重放 | [`crates/cyberspine-runtime/src/decisions.rs`](../crates/cyberspine-runtime/src/decisions.rs) |
+| `--interrupt` / `--actions` / `--decisions` 的 CLI 接线 | [`crates/cyberspine-vm/src/run.rs`](../crates/cyberspine-vm/src/run.rs)、[`cli.rs`](../crates/cyberspine-vm/src/cli.rs) |
 | 示例：maze 的无路标路口 | [`demos/maze/src/arbiter.rs`](../demos/maze/src/arbiter.rs)、[`actions.rs`](../demos/maze/src/actions.rs)、[`maze.csa`](../demos/maze/maze.csa)、[`reverse.csa`](../demos/maze/reverse.csa) |
 
 ---
@@ -552,14 +552,14 @@ turns 仍是 6。
 
 ### 14.4 宿主侧
 
-maze 没有自己的装载/仲裁循环：它和 `cyinevm` 共用 [`crates/cyberspine-vm`](../crates/cyberspine-vm)
-的 `Vm`（装载 + 登记 + 每 tick poll）+ `Report`。`Vm::tick` 的顺序固定：
+maze 没有自己的装载/仲裁循环：它和 `cyinevm` 共用 [`crates/cyberspine-runtime`](../crates/cyberspine-runtime)
+的 `Runtime`（装载 + 登记 + 每 tick poll）+ `Report`。`Runtime::tick` 的顺序固定：
 
 1. `scheduler.resume` 收集本 tick 的 `Parked`；
 2. `arbitration.poll` 把 `Parked` 变成 `InterruptEvent` 交给仲裁器，并取回 `Batch`；
 3. 把每个 `Decision` 翻译成 `Effect`：`Unfinished` 只追加 trail，`Finished` 结算票，若实例仍
    park 且同一轮没有 `Stop(interrupted)`，追加 `Effect::Resume`；
-4. `Vm::apply` 应用效果；`Fallback` 给 `abandoned` / `failure` 兜底。
+4. `Runtime::apply` 应用效果；`Fallback` 给 `abandoned` / `failure` 兜底。
 
 maze 只多做了两件事：用内存里的 `ActionResolver` 把 `"reverse.csa"` / `"maze_left.csa"` /
 `"maze_right.csa"` 解析成现场汇编的 `VerifiedImage`，以及把 `Report` 画到屏幕上。`cyinevm`
@@ -578,4 +578,4 @@ maze 只多做了两件事：用内存里的 `ActionResolver` 把 `"reverse.csa"
 | 测试 | [`demos/maze/tests/arbiter.rs`](../demos/maze/tests/arbiter.rs) |
 
 仲裁器只做 linked。dylib / rpc 打包由 `cyinevm --interrupt dylib:…|rpc:…` 覆盖；宿主侧仍是
-同一个 [`cyberspine-vm`](../crates/cyberspine-vm) 循环。
+同一个 [`cyberspine-runtime`](../crates/cyberspine-runtime) 循环。

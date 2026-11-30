@@ -1,4 +1,4 @@
-# `cyinevm` 运行时命令行
+# `cyinevm` 命令行
 
 状态：v1
 依赖：[`isa.md`](isa.md) §8.4（宿主每 tick 流程）、[`backend.md`](backend.md)（三种后端）、[`binfmt.md`](binfmt.md)（`.csp`）、[`asm.md`](asm.md) §6.1（工具命名）
@@ -11,6 +11,8 @@
 `cyinea` 把 `.csa` 汇编成 `.csp`；`cyinevm` 把 `.csp` 跑在一具 body 上。两者是独立进程，
 不合并成单个二进制（`asm.md` §6.1）。
 
+`cyberspine-vm` 是进程层（本文件）；装载、tick、仲裁与记录在 `cyberspine-runtime`。
+
 body 有两种来源：
 
 | 来源 | 是否需要 `--backend` | 何时确定 |
@@ -18,7 +20,7 @@ body 有两种来源：
 | **linked** | 不需要 | 编译期；body 是 `cyinevm` 二进制的一部分 |
 | **动态库 / RPC** | 需要 | 运行期；由 `--backend dylib:…` / `rpc:…` 指定 |
 
-`dylib` 与 `rpc` 是 `cyberspine-runtime` 的 feature；linked body 不需要它们。
+`dylib` 与 `rpc` 是 `cyberspine-vm` 的 feature；linked body 不需要它们。
 
 ---
 
@@ -76,7 +78,7 @@ cyinevm -i <IMAGE> [-i <IMAGE> ...] [-b <SPEC>] [--on-interrupt stop|continue]
 muscles、`SensorSource::Backend` 的 `sensors_f` / `sensors_i`。
 
 dummy 不可能是镜像的 rig：镜像只有指纹，没有 manifest 文本，而 `BoundFingerprint` 刻意
-没有从 `[u8; 32]` 构造的入口。它没有身份可报，因此这条路径使用 `Vm<_, ShapeOnly>`
+没有从 `[u8; 32]` 构造的入口。它没有身份可报，因此这条路径使用 `Runtime<_, ShapeOnly>`
 （只按 shape 约束），并在 stderr 打印：
 
 ```text
@@ -131,7 +133,7 @@ release 镜像只有 `pc`（`asm.md` §8、`binfmt.md` §6.7）。两种构建�
 并报 `rt.decisions`。日志写不进去只改退出码：`--report` 的 `outcome` 仍描述运行本身，一次
 faulted 的运行不会变成 `environment`。`--replay <PATH>` 用记录代替仲裁器重跑同一段轨迹。
 模型与边界见
-[`interrupt.md`](interrupt.md)。maze 的默认运行是同一套 `cyberspine-vm` 循环的完整示例
+[`interrupt.md`](interrupt.md)。maze 的默认运行是同一套 `cyberspine-runtime` 循环的完整示例
 （无路标路口 → 撞墙探测 → `reverse.csa` 退后 → `maze_left/right` 变体），见
 [`interrupt.md`](interrupt.md) §14 与 [`demos/maze/README.md`](../demos/maze/README.md)。
 
@@ -147,7 +149,7 @@ Ctrl-C 由 `ctrlc` 捕获，设置停止标志；当前循环结束后进程以 
 
 所有实例都结束后退出。它同样会停止驱动身体；文档和 `--help` 都明确这一点。
 
-因为实时模式通过 `Vm::advance` 追帧，`--until-halt` 在帧边界检查，最多可能多跑
+因为实时模式通过 `Runtime::advance` 追帧，`--until-halt` 在帧边界检查，最多可能多跑
 一个补帧上限（当前 8 tick）。
 
 ### 3.4 `--unpaced`
@@ -159,12 +161,12 @@ Ctrl-C 由 `ctrlc` 捕获，设置停止标志；当前循环结束后进程以 
 ## 4. Pacing
 
 - 默认与 `--until-halt`：每帧睡眠 `dt = 1/hz`，把真实经过的时间交给
-  `Vm::advance`；accumulator 的余量留在宿主，永不进入 VM。
-- `--ticks` 实时模式：按 deadline 精确跑 N 次 `Vm::tick`；tick 变慢时由 deadline
+  `Runtime::advance`；accumulator 的余量留在宿主，永不进入 VM。
+- `--ticks` 实时模式：按 deadline 精确跑 N 次 `Runtime::tick`；tick 变慢时由 deadline
   自然追赶，不改变任何 tick 的内容。
-- 追赶上限是 `Vm` 的 `max_ticks_per_frame`（默认 8）；超过时丢弃余量并计数，
+- 追赶上限是 `Runtime` 的 `max_ticks_per_frame`（默认 8）；超过时丢弃余量并计数，
   这是宿主策略，不进入 VM（`isa.md` §6.3）。
-- `--unpaced`：直接 `Vm::tick`，不读真实时间。
+- `--unpaced`：直接 `Runtime::tick`，不读真实时间。
 
 虚拟时间只由镜像的 `hz` 定义；实时走快或走慢不改变任何 tick 的语义。
 
@@ -194,7 +196,7 @@ tick	brow_l	brow_r
 
 ## 6. Feature gate
 
-`cyberspine-runtime` 的 features：
+`cyberspine-vm` 的 features：
 
 ```toml
 default = ["dylib", "rpc"]
@@ -207,20 +209,20 @@ rpc     = ["cyberspine-backend/rpc", "cyberspine-arbiter/rpc"]
 
 ```text
 error: this `cyinevm` was built without the `rpc` feature, so it cannot connect to a remote body
-help: rebuild with `cargo build -p cyberspine-runtime --features rpc`
+help: rebuild with `cargo build -p cyberspine-vm --features rpc`
 ```
 
 `dylib` 同理。`dummy` 和静态链接 body 不需要这两个 feature。
 
-宿主侧的 `Vm`（装载 + 登记）/ `LoadLedger` / `Arbitration` / `Report` / 动作目录 / 决策日志在
-[`cyberspine-vm`](../crates/cyberspine-vm)；`cyberspine-runtime` 只做 CLI 接线和 feature 选择。
-maze 示例复用同一份循环；它的 `cyberspine-vm` 不依赖这两个 feature（body 的三种打包仍由
+宿主侧的 `Runtime`（装载 + 登记）/ `LoadLedger` / `Arbitration` / `Report` / 动作目录 / 决策日志在
+[`cyberspine-runtime`](../crates/cyberspine-runtime)；`cyberspine-vm` 只做 CLI 接线和 feature 选择。
+maze 示例复用同一份循环；它的 `cyberspine-runtime` 不依赖这两个 feature（body 的三种打包仍由
 `cyberspine-backend` 的 feature 决定）。
 
 只构建静态版本：
 
 ```bash
-cargo build -p cyberspine-runtime --no-default-features
+cargo build -p cyberspine-vm --no-default-features
 ```
 
 这样产出的 `cyinevm` 不含 `libloading` / `tokio`。`cyberspine-plugin` 的共享
@@ -234,9 +236,9 @@ abi/server/spec 部分仍会编译，但 `dylib`/`rpc` 的实现及其依赖被�
 body，实现 `LinkedBody` 并把别名改成自己的类型：
 
 ```rust
-use cyberspine_runtime::linked::{LinkedBody, Notice};
-use cyberspine_runtime::VerifiedImage;
-use cyberspine_vm::{BackendError, Strict};
+use cyberspine_vm::linked::{LinkedBody, Notice};
+use cyberspine_vm::VerifiedImage;
+use cyberspine_runtime::{BackendError, Strict};
 
 pub struct MyBody;
 
@@ -290,5 +292,5 @@ cyinevm -i action.csp -b dylib:bodies/robot.dll
 cyinevm -i action.csp -b rpc:127.0.0.1:7777
 
 # 静态链接 body 的构建
-cargo build -p cyberspine-runtime --no-default-features
+cargo build -p cyberspine-vm --no-default-features
 ```

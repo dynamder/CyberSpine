@@ -20,8 +20,8 @@ through the rig's muscle and sensor names.
 The default run also demonstrates the interrupt boundary. At a junction with no
 marker the straight cell is a wall: the runner presses forward for a few ticks
 (only `bumps` grows), raises `INTR`, and a linked arbiter backs it off, waits,
-then loads a left/right image. The VM loop is `cyberspine-vm`, the same one
-`cyinevm` uses.
+then loads a left/right image. The loop is `cyberspine-runtime`'s `Runtime`, the
+same one `cyinevm` uses.
 
 The same body ships three ways — linked, as a shared library, and as a process
 speaking the wire protocol — and all three draw the same walk from the same rig.
@@ -50,6 +50,9 @@ cargo build --release
 # target/release/cyinea, target/release/cyinevm
 ```
 
+`cyberspine-asm` builds `cyinea`; `cyberspine-vm` builds `cyinevm`; the loop both
+of them share is the library `cyberspine-runtime`.
+
 `cyinea` assembles a `.csa` into a `.csp`; `cyinevm` runs it against a body:
 
 ```bash
@@ -67,13 +70,13 @@ rounds, load or stop actions, or silence one. `--decisions <path>` records
 every ruling and `--replay <path>` re-runs from the record. The maze demo's
 default run is a two-round example of the same stream; see
 [`docs/interrupt.md`](docs/interrupt.md) §14.
-See [`docs/runtime.md`](docs/runtime.md) for the lifetime, pacing, trace, interrupt
+See [`docs/vm.md`](docs/vm.md) for the lifetime, pacing, trace, interrupt
 and static-linking rules, and [`docs/interrupt.md`](docs/interrupt.md) for the
 interrupt model, the reason templates, and the arbiter boundary.
 
 ```bash
 cargo install --path crates/cyberspine-asm
-cargo install --path crates/cyberspine-runtime
+cargo install --path crates/cyberspine-vm
 ```
 
 ## Bodies
@@ -81,7 +84,7 @@ cargo install --path crates/cyberspine-runtime
 A body — the thing being driven — is a Rust `Backend` implementation, and it can
 be packaged three ways:
 
-- **linked**: depend on the body's crate and hand it to `Vm::start`; for
+- **linked**: depend on the body's crate and hand it to `Runtime::start`; for
   `cyinevm` this is the `LinkedBody` type compiled into the binary.
 - **dynamic library**: build the body as a `cdylib` and load it at run time.
 - **RPC**: run the body in its own process and connect over TCP.

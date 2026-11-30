@@ -1,7 +1,7 @@
 # 诊断
 
 状态：v1（汇编器、加载器、渲染器已接入；`cyinevm` 的运行期映射见 §8）
-依赖：[`asm.md`](asm.md) §6、[`binfmt.md`](binfmt.md) §9、[`runtime.md`](runtime.md)
+依赖：[`asm.md`](asm.md) §6、[`binfmt.md`](binfmt.md) §9、[`vm.md`](vm.md)
 规定：诊断的词汇、码、位置归属、输出形状与退出码
 
 ---
@@ -191,7 +191,7 @@ rejected 也写报告**：失败是最需要终态的结局。`outcome` 描述�
 | `5` | 环境失败：读写不了文件、诊断写不进 stderr、后端/仲裁器失败 |
 
 `cyinea` 只产生 `0/2/3/5`。CLI **不得 panic**：参数组合矩阵测试
-（`crates/cyberspine-runtime/tests/cli_matrix.rs`）钉住"永不 101"。
+（`crates/cyberspine-vm/tests/cli_matrix.rs`）钉住"永不 101"。
 
 ## 7. 防腐
 
@@ -218,10 +218,10 @@ warning[rt.replay-unused]: 3 recorded round(s) were never applied
 
 - `cyberspine-arbiter` 有 `NoticeSource` trait（`take_notices`）和 `Notice { cause, artifact }`。
   `Arbiter` 保持两个方法——裁决是每个仲裁器都要做的，通知不是。
-- `cyberspine-vm` 的 `Replay::report()` 给出一个共享计数器的 `ReplayReport`；`Replay`
+- `cyberspine-runtime` 的 `Replay::report()` 给出一个共享计数器的 `ReplayReport`；`Replay`
   被装进 `Box<dyn Arbiter>` 之后，这个句柄仍然活着。
 - `open_arbiter` 返回 `ArbiterSlot { arbiter, notices: Option<Box<dyn NoticeSource>> }`，
-  runtime 在运行结束后取一次，`into_diagnostic` 把它变成 `Level::Warning`。
+  `cyinevm` 在运行结束后取一次，`into_diagnostic` 把它变成 `Level::Warning`。
 - 只在 `Budget` / `Halted` 结局取：Ctrl-C 截断或运行失败时，"有轮次没用上"是预期的噪声。
 - 取走语义：`take_notices` 第二次调用为空，不会重复报告。
 

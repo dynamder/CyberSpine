@@ -1,10 +1,12 @@
 # VM 执行层重构设计
 
-状态：已实现（2026-12）。本文归档；语义已并入 `exec.md` / `interrupt.md` / `runtime.md`。
+状态：已实现（2026-12）。本文归档；语义已并入 `exec.md` / `interrupt.md` / `vm.md`。
+
+> 命名备注：本文写作时的 `cyberspine-vm` 是现在的 `cyberspine-runtime`（可嵌入的运行时库），`cyberspine-runtime` 是现在的 `cyberspine-vm`（`cyinevm` 进程）。文中保留当时的名字；类型 `Vm` 即现在的 `Runtime`。
 范围：`cyberspine-exec`、`cyberspine-vm`、原 `cyberspine-host`、`cyberspine-runtime` 的驱动边界，以及 arbiter 协议。
 非目标：`.csa` 语法、`.csp` 布局、rig 指纹、CLI 参数、诊断渲染；`cyberspine-core` facade 与测试归位。
 
-> 本文记录重构时的目标与阶段，现已实现。当前规范以 `exec.md`、`interrupt.md`、`runtime.md` 为准。
+> 本文记录重构时的目标与阶段，现已实现。当前规范以 `exec.md`、`interrupt.md`、`vm.md` 为准。
 
 ---
 
@@ -816,7 +818,7 @@ exec (no_std) ← vm (std, 依赖 arbiter) ← runtime
 | **P3** | 合并 crate：`host` 模块并入 `cyberspine-vm`；删 `cyberspine-host`；引入 `Vm<B,P>`，拥有 body/snapshot/scheduler/arbitration/records；Scheduler 变更方法 `pub(crate)`；`Interrupts` 改名 `Arbitration` | workspace 编译、runtime/maze |
 | **P4** | 协议简化：`Operation`/`Completion`/`TicketId`；删 `Verdict`/`Unload`/`EventId`；票独立于 Coroutine；`Unfinished` 不碰 Scheduler；`Finished` 自动 `Resume`；`Effect` 分层；`replace` 重投 | arbiter/backend fixture、maze handover、CLI |
 | **P5** | 记录收口：`LoadLedger` + `DecisionLog` 进 `Records`；`Arbitration` 只产 `DecisionRecord`；`Vm::finish` 统一 flush | `--report`/`--decisions`/`--replay` |
-| **P6** | 文档与快照：`exec.md`/`interrupt.md`/`runtime.md`/`backend.md`；wire v2；JSON 字段改名；更新 `.snap` 并说明契约变更 | `cargo xtask ci`、release build、maze diff |
+| **P6** | 文档与快照：`exec.md`/`interrupt.md`/`vm.md`/`backend.md`；wire v2；JSON 字段改名；更新 `.snap` 并说明契约变更 | `cargo xtask ci`、release build、maze diff |
 
 P1 → P2 → P3 是顺序依赖；P4 依赖 P3；P5 依赖 P4。
 

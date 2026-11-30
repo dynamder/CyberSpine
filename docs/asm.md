@@ -238,7 +238,7 @@ pending 检查是一个布尔数据流：`FEXCITE` 置真，`FLUSH` 清假，在
     ╰╴    ━
   ```
 - CLI 可执行文件统一命名为 `cyine` + 工具后缀：汇编器是 **`cyinea`**，虚拟机运行时是
-  **`cyinevm`**（见 [`runtime.md`](runtime.md)）。asm 与 vm 是独立进程，不合并成单个二进制。
+  **`cyinevm`**（见 [`vm.md`](vm.md)）。asm 与 vm 是独立进程，不合并成单个二进制。
 - CLI 把人读的诊断写 stderr（`错误级别[码]: 消息` + 源行 + 标记）；`--json` 把同一个流
   改成每行一个 JSON 对象。两种模式退出码相同，stdout 都是空的。
 

@@ -96,7 +96,7 @@
   `PANIC` `Failure`；捕获连拒绝帧的构造一起包住，panic 不会穿过锁把连接器带走，同一连接与
   后续连接继续服务。
 - RPC 单次 exchange 默认 **1 s** 超时；超时按失败处理。
-- 宿主侧：`Vm::tick` / `Vm::advance` 返回 `Err`，调用方必须停止 tick。
+- 宿主侧：`Runtime::tick` / `Runtime::advance` 返回 `Err`，调用方必须停止 tick。
 - 一次失败的 tick 可能已经推进了实例、但没有交付身体——这是终态，不是可重试信号（`isa.md` §9.2）。
 
 ## 5. 动态库 ABI v1
@@ -150,7 +150,7 @@ cyberspine_backend::export! {
 ### 6.1 代价
 
 每一帧的 payload 都解码成新的 `Vec`（`SampleReply` 三条、`Commit` 两条），跨边界的 tick 因此
-每 tick 约五次小分配。这是**适配器**的代价，不是宿主的：`Vm::tick` 自身仍然零分配。
+每 tick 约五次小分配。这是**适配器**的代价，不是宿主的：`Runtime::tick` 自身仍然零分配。
 若将来需要 1 kHz 以上的远程身体，热路径可以手写零分配解码，线格式不变。
 
 ## 7. 一致性
