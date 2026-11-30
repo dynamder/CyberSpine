@@ -68,7 +68,8 @@
 | `Error` | 0x7f | —（只作为应答） | `Failure { seq, code, message }` |
 
 `seq` 是单调递增的请求号，成功的应答原样带回；不一致就断链。它不是安全机制，是失步检测。
-拒绝帧（`Failure`）的 `seq` 固定为 0：一次拒绝不回答某一次调用，它终止宿主侧的会话。
+拒绝帧（`Failure`）的 `seq`：`PROTOCOL` 与 `PANIC` 为 0，`BODY` 回带请求的 `seq`；拒绝不推进
+去重游标，重发会重新执行，宿主收到拒绝后终止本次会话。
 
 `Failure.code`：`1 = PROTOCOL`（帧/顺序/形状错）、`2 = BODY`（后端拒绝该调用）、`3 = PANIC`。
 一条 2 MiB 的后端错误不会让编码失败：`message` 在构造 `Failure` 时截断，仍是一条合法的 `Error` 帧。
