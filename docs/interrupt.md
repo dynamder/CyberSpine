@@ -462,7 +462,7 @@ cyinevm -i interrupt.csp --replay run.jsonl --trace
 | 宿主观测流 `Report` | [`crates/cyberspine-runtime/src/report.rs`](../crates/cyberspine-runtime/src/report.rs) |
 | 动作目录 | [`crates/cyberspine-runtime/src/actions.rs`](../crates/cyberspine-runtime/src/actions.rs) |
 | 决策日志与重放 | [`crates/cyberspine-runtime/src/decisions.rs`](../crates/cyberspine-runtime/src/decisions.rs) |
-| `--interrupt` / `--actions` / `--decisions` 的 CLI 接线 | [`crates/cyberspine-vm/src/run.rs`](../crates/cyberspine-vm/src/run.rs)、[`cli.rs`](../crates/cyberspine-vm/src/cli.rs) |
+| `--interrupt` / `--actions` / `--decisions` 的 CLI 接线 | [`cli.rs`](../crates/cyberspine-vm/src/cli.rs)、[`open.rs`](../crates/cyberspine-vm/src/open.rs)、[`arbiter.rs`](../crates/cyberspine-vm/src/arbiter.rs)、[`session.rs`](../crates/cyberspine-vm/src/session.rs) |
 | 示例：maze 的无路标路口 | [`demos/maze/src/arbiter.rs`](../demos/maze/src/arbiter.rs)、[`actions.rs`](../demos/maze/src/actions.rs)、[`maze.csa`](../demos/maze/maze.csa)、[`reverse.csa`](../demos/maze/reverse.csa) |
 
 ---

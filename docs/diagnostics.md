@@ -220,7 +220,7 @@ warning[rt.replay-unused]: 3 recorded round(s) were never applied
   `Arbiter` 保持两个方法——裁决是每个仲裁器都要做的，通知不是。
 - `cyberspine-runtime` 的 `Replay::report()` 给出一个共享计数器的 `ReplayReport`；`Replay`
   被装进 `Box<dyn Arbiter>` 之后，这个句柄仍然活着。
-- `open_arbiter` 返回 `ArbiterSlot { arbiter, notices: Option<Box<dyn NoticeSource>> }`，
+- `open_arbiter`（[`crates/cyberspine-vm/src/arbiter.rs`](../crates/cyberspine-vm/src/arbiter.rs)）返回 `ArbiterSlot { arbiter, notices: Option<Box<dyn NoticeSource>> }`，
   `cyinevm` 在运行结束后取一次，`into_diagnostic` 把它变成 `Level::Warning`。
 - 只在 `Budget` / `Halted` 结局取：Ctrl-C 截断或运行失败时，"有轮次没用上"是预期的噪声。
 - 取走语义：`take_notices` 第二次调用为空，不会重复报告。

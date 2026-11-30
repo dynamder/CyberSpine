@@ -1,3 +1,5 @@
+//! Why a run did not happen or did not finish, and the exit class it maps to.
+
 use std::io;
 use std::path::PathBuf;
 

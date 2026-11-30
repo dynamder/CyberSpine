@@ -1,3 +1,5 @@
+//! Turning the CLI's paths and specs into a live runtime.
+
 use std::path::{Path, PathBuf};
 
 use cyberspine_arbiter::ArbiterSpec;

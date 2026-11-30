@@ -1,3 +1,5 @@
+//! What a run is asked to do: mode, trace, arbiter and decision log.
+
 use std::path::PathBuf;
 
 use cyberspine_arbiter::ArbiterSpec;

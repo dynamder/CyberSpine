@@ -1,3 +1,5 @@
+//! The arbiter a run consults: a replay, an external spec, or the builtin.
+
 use cyberspine_arbiter::{
     Arbiter, Batch, Decision, InterruptEvent, NoticeSource, Operation, Ruling as ArbiterRuling,
 };
