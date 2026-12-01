@@ -12,7 +12,7 @@ use cyberspine_testkit::name as n;
 const HEADER: &str = ".layer 10\n.clock hz = 60\n.fuel 4096\n.max_wait 600.0\n";
 
 fn rig() -> Rig {
-    Rig::new("test", 1).muscle(n("m0"))
+    Rig::new("test", 1).muscle_f(n("m0"))
 }
 
 fn source(decls: &str, body: &str) -> String {

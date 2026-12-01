@@ -6,9 +6,10 @@
 
 use std::collections::HashSet;
 
+use cyberspine_core::binfmt::input::ResolvedInputs;
 use cyberspine_core::binfmt::load::VerifiedImage;
 use cyberspine_core::exec::{
-    Coroutine, Fault, InstanceId, InterruptError, SensorsView, Status, Step,
+    Coroutine, Fault, InstanceId, InterruptError, MuscleCommand, SensorsView, Status, Step,
 };
 use cyberspine_core::isa::clock::Hz;
 
@@ -50,7 +51,7 @@ impl FaultRecord {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TickRef<'t> {
     pub now: u64,
-    pub commands: &'t [Option<f32>],
+    pub commands: &'t [Option<MuscleCommand>],
 }
 
 /// One coroutine that parked on an interrupt during the tick.
@@ -75,7 +76,7 @@ pub struct Scheduler {
     now: u64,
     dt: f32,
     hz: Hz,
-    merged: Vec<Option<f32>>,
+    merged: Vec<Option<MuscleCommand>>,
     merge_order: Vec<usize>,
 
     tracing: bool,
@@ -104,10 +105,15 @@ impl Scheduler {
     ///
     /// `pub(crate)` on purpose: only the owning VM decides that an image may be
     /// loaded, and only it calls this.
-    pub(crate) fn insert(&mut self, image: VerifiedImage, action: Box<str>) -> InstanceId {
+    pub(crate) fn insert(
+        &mut self,
+        image: VerifiedImage,
+        action: Box<str>,
+        inputs: ResolvedInputs,
+    ) -> InstanceId {
         let id = self.instance_ids.issue();
         self.coroutines
-            .push(Coroutine::with_identity(id, action, image));
+            .push(Coroutine::with_inputs(id, action, image, inputs));
         self.rebuild_merge_order();
         id
     }
@@ -154,7 +160,7 @@ impl Scheduler {
 
     /// Build this tick's command vector in place: `None` for every muscle no
     /// coroutine published, and nothing allocated.
-    pub(crate) fn merge(&mut self) -> &[Option<f32>] {
+    pub(crate) fn merge(&mut self) -> &[Option<MuscleCommand>] {
         self.merged.fill(None);
 
         for &index in &self.merge_order {
@@ -332,7 +338,7 @@ impl Scheduler {
 /// tick copies bytes and never allocates.
 struct Trace {
     now: Vec<u64>,
-    commands: Vec<Option<f32>>,
+    commands: Vec<Option<MuscleCommand>>,
     muscles: usize,
     len: usize,
     head: usize,
@@ -365,7 +371,7 @@ impl Trace {
         self.dropped = 0;
     }
 
-    fn push(&mut self, now: u64, commands: &[Option<f32>]) {
+    fn push(&mut self, now: u64, commands: &[Option<MuscleCommand>]) {
         let capacity = self.capacity();
         if capacity == 0 {
             self.dropped += 1;
@@ -373,7 +379,7 @@ impl Trace {
         }
         let start = self.head * self.muscles;
         self.now[self.head] = now;
-        self.commands[start..start + self.muscles].copy_from_slice(commands);
+        self.commands[start..start + self.muscles].clone_from_slice(commands);
         if self.len == capacity {
             self.dropped += 1;
         } else {

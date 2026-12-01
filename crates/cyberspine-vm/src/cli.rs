@@ -3,6 +3,7 @@ use std::path::PathBuf;
 use clap::{CommandFactory, Parser, error::ErrorKind};
 use cyberspine_arbiter::{ArbiterSpec, SpecError as ArbiterSpecError};
 use cyberspine_backend::{BackendSpec, SpecError as BackendSpecError};
+use cyberspine_runtime::Params;
 
 use crate::options::{OnInterrupt, Options, RunMode, Stop};
 
@@ -42,6 +43,14 @@ pub struct Args {
     /// What the arbiter falls back to when it cannot decide (`stop` or `continue`).
     #[arg(long, value_enum, default_value_t = OnInterrupt::Stop)]
     pub on_interrupt: OnInterrupt,
+
+    /// Set a declared input (`name=value`). Repeat for several inputs.
+    ///
+    /// The image owns each input's type; a value that does not parse as that
+    /// type fails the load. A name no loaded image declares is reported as a
+    /// warning, not an error: an action an arbiter loads later may need it.
+    #[arg(long = "var", value_name = "NAME=VALUE", action = clap::ArgAction::Append)]
+    pub var: Vec<String>,
 
     /// Run exactly N ticks and exit; 0 loads without ticking.
     #[arg(long, value_name = "N", conflicts_with = "until_halt")]
@@ -135,8 +144,23 @@ impl Args {
             actions: self.actions.clone(),
             replay: self.replay.clone(),
             decisions: self.decisions.clone(),
+            params: params(&self.var)?,
         })
     }
+}
+
+/// Parse every `--var name=value` into one map, refusing a repeated name.
+fn params(var: &[String]) -> Result<Params, clap::Error> {
+    let mut pairs = Vec::with_capacity(var.len());
+    for spec in var {
+        pairs.push(
+            cyberspine_runtime::parse_param(spec).map_err(|error| {
+                Args::command().error(ErrorKind::InvalidValue, error.to_string())
+            })?,
+        );
+    }
+    Params::new(pairs)
+        .map_err(|error| Args::command().error(ErrorKind::InvalidValue, error.to_string()))
 }
 
 fn parse_backend(text: &str) -> Result<BackendSpec, BackendSpecError> {

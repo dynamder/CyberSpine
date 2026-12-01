@@ -3,15 +3,17 @@
 use core::marker::PhantomData;
 
 use cyberspine_arbiter::{Arbiter, ArbiterError, Notice, NoticeSource, TicketId};
+use cyberspine_core::binfmt::input::{InputError, ResolvedInputs};
 use cyberspine_core::binfmt::load::VerifiedImage;
 use cyberspine_core::exec::{Coroutine, InstanceId, SensorsView};
-use cyberspine_core::rig::{BoundFingerprint, Fingerprint};
+use cyberspine_core::rig::{BoundFingerprint, Fingerprint, MuscleType};
 
 use crate::actions::ActionResolver;
 pub use crate::arbitration::Fallback;
 use crate::arbitration::{Arbitration, Effect};
 use crate::backend::{Backend, BackendError, Shape, Snapshot};
 use crate::decisions::{Log, LogError};
+use crate::params::{Consumed, Params};
 use crate::records::{Identity, Records};
 use crate::report::Report;
 use crate::scheduler::{FaultRecord, Scheduler, TraceIter};
@@ -25,6 +27,8 @@ pub struct Runtime<B: Backend, P: RigPolicy = Strict> {
     records: Records,
     resolver: Option<Box<dyn ActionResolver>>,
     notices: Option<Box<dyn NoticeSource>>,
+    params: Params,
+    consumed: Consumed,
     accumulator: f64,
     max_ticks_per_frame: u32,
     overruns: u64,
@@ -45,7 +49,8 @@ impl<B: Backend, P: RigPolicy> core::fmt::Debug for Runtime<B, P> {
 pub(crate) struct SnapshotBuffers {
     f: Vec<f32>,
     i: Vec<i32>,
-    muscles: Vec<f32>,
+    muscles_f: Vec<f32>,
+    muscles_i: Vec<i32>,
 }
 
 impl SnapshotBuffers {
@@ -53,7 +58,8 @@ impl SnapshotBuffers {
         Self {
             f: vec![0.0; shape.sensors_f],
             i: vec![0; shape.sensors_i],
-            muscles: vec![0.0; shape.muscles],
+            muscles_f: vec![0.0; shape.muscles_f],
+            muscles_i: vec![0; shape.muscles_i],
         }
     }
 
@@ -61,12 +67,13 @@ impl SnapshotBuffers {
         Snapshot {
             f: &mut self.f,
             i: &mut self.i,
-            muscles: &mut self.muscles,
+            muscles_f: &mut self.muscles_f,
+            muscles_i: &mut self.muscles_i,
         }
     }
 
     fn view(&self) -> SensorsView<'_> {
-        SensorsView::new(&self.f, &self.i, &self.muscles)
+        SensorsView::new(&self.f, &self.i, &self.muscles_f, &self.muscles_i)
     }
 }
 
@@ -75,6 +82,8 @@ pub struct RuntimeConfig {
     pub resolver: Option<Box<dyn ActionResolver>>,
     pub decisions: Option<Log>,
     pub fallback: Fallback,
+    /// Host-supplied input values (`cyinevm --var`). Applied per image load.
+    pub params: Params,
 }
 
 impl Default for RuntimeConfig {
@@ -83,6 +92,7 @@ impl Default for RuntimeConfig {
             resolver: None,
             decisions: None,
             fallback: Fallback::Stop,
+            params: Params::default(),
         }
     }
 }
@@ -119,14 +129,24 @@ impl<B: Backend, P: RigPolicy> Runtime<B, P> {
         if let Err(error) = admit::<B, P>(&body, hz, &image) {
             return Err((body, error));
         }
+        let inputs = match resolve(&image, &config.params) {
+            Ok(inputs) => inputs,
+            Err(error) => return Err((body, error)),
+        };
 
         let identity = Identity::of(&image);
         let layer = image.header().layer;
-        let mut scheduler = Scheduler::new(shape.muscles, hz);
+        // The merge vector is image-sized; the body only fills the read-backs.
+        let mut scheduler = Scheduler::new(image.muscles().len(), hz);
         let mut records = Records::new(&image, config.decisions);
-        let id = scheduler.insert(image, action.clone());
+        let id = scheduler.insert(image, action.clone(), inputs);
         records.push_load(id, identity, action);
         debug_assert_eq!(scheduler.coroutine(id).map(Coroutine::layer), Some(layer));
+
+        let mut consumed = Consumed::default();
+        if let Some(coroutine) = scheduler.coroutine(id) {
+            mark_consumed(&mut consumed, &config.params, coroutine);
+        }
 
         Ok((
             Self {
@@ -137,6 +157,8 @@ impl<B: Backend, P: RigPolicy> Runtime<B, P> {
                 records,
                 resolver: config.resolver,
                 notices: None,
+                params: config.params,
+                consumed,
                 accumulator: 0.0,
                 max_ticks_per_frame: 8,
                 overruns: 0,
@@ -153,10 +175,26 @@ impl<B: Backend, P: RigPolicy> Runtime<B, P> {
         action: Box<str>,
     ) -> Result<InstanceId, LoadError> {
         admit::<B, P>(&self.body, self.scheduler.hz(), &image)?;
+        let inputs = resolve(&image, &self.params)?;
         let identity = Identity::of(&image);
-        let id = self.scheduler.insert(image, action.clone());
+        let id = self.scheduler.insert(image, action.clone(), inputs);
         self.records.push_load(id, identity, action);
+        if let Some(coroutine) = self.scheduler.coroutine(id) {
+            for name in self.params.names() {
+                if coroutine.image().declares_input(name) {
+                    self.consumed.record(name);
+                }
+            }
+        }
         Ok(id)
+    }
+
+    /// Parameter names no loaded image has consumed.
+    ///
+    /// Not an error: a name may be meant for an action an arbiter loads later.
+    /// The CLI reports the leftovers so a typo is visible.
+    pub fn unused_params(&self) -> Vec<&str> {
+        self.consumed.unused(&self.params).collect()
     }
 
     /// Remove an instance in any state, returning whether it existed.
@@ -328,15 +366,7 @@ impl<B: Backend, P: RigPolicy> Runtime<B, P> {
     }
 
     pub fn shape(&self) -> Shape {
-        self.scheduler_shape()
-    }
-
-    fn scheduler_shape(&self) -> Shape {
-        Shape {
-            muscles: self.snapshot.muscles.len(),
-            sensors_f: self.snapshot.f.len(),
-            sensors_i: self.snapshot.i.len(),
-        }
+        self.body.shape()
     }
 
     pub fn overruns(&self) -> u64 {
@@ -487,6 +517,8 @@ pub enum LoadError {
     },
     #[error("image declares {declared} Hz, the VM is already ticking at {host} Hz")]
     Hz { declared: u32, host: u32 },
+    #[error(transparent)]
+    Input(#[from] InputError),
 }
 
 cyberspine_diag::codes! {
@@ -495,6 +527,24 @@ cyberspine_diag::codes! {
         Self::Unbound => "rt.rig-unbound",
         Self::ShapeMismatch { .. } => "rt.shape-mismatch",
         Self::Hz { .. } => "rt.hz-mismatch",
+        Self::Input(_) => "rt.input",
+    }
+}
+
+/// Resolve one image's inputs against the host's parameter map.
+fn resolve(image: &VerifiedImage, params: &Params) -> Result<ResolvedInputs, LoadError> {
+    image
+        .image()
+        .resolve_inputs(|name| params.get(name))
+        .map_err(LoadError::Input)
+}
+
+/// Record every parameter name this coroutine's image declares.
+fn mark_consumed(consumed: &mut Consumed, params: &Params, coroutine: &Coroutine) {
+    for name in params.names() {
+        if coroutine.image().declares_input(name) {
+            consumed.record(name);
+        }
     }
 }
 
@@ -506,7 +556,16 @@ fn admit<B: Backend, P: RigPolicy>(
     P::check(image.header().rig, backend.fingerprint())?;
     let (sensors_f, sensors_i) = image.plan().backend_counts();
     let declared = Shape {
-        muscles: image.muscles().len(),
+        muscles_f: image
+            .muscles()
+            .iter()
+            .filter(|muscle| muscle.ty == MuscleType::F32)
+            .count(),
+        muscles_i: image
+            .muscles()
+            .iter()
+            .filter(|muscle| muscle.ty == MuscleType::I32)
+            .count(),
         sensors_f,
         sensors_i,
     };
@@ -522,7 +581,8 @@ fn admit<B: Backend, P: RigPolicy>(
 
 fn check_shape(host: Shape, image: Shape) -> Result<(), LoadError> {
     for (table, declared, host) in [
-        ("muscles", image.muscles, host.muscles),
+        ("muscles_f", image.muscles_f, host.muscles_f),
+        ("muscles_i", image.muscles_i, host.muscles_i),
         ("sensors_f", image.sensors_f, host.sensors_f),
         ("sensors_i", image.sensors_i, host.sensors_i),
     ] {

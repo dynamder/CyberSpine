@@ -142,3 +142,4 @@ R1.3 改动 arbiter 线格式：升 `ABI_VERSION`，或引入 v2 帧。
 - 2026-11-24：body 的 `Failure` 消息按帧上限截断；RPC 服务对每个请求做 `catch_unwind`，把 body panic 变成 `PANIC` Failure，连接与后续请求继续。
 - 2026-11-24：PR CI 覆盖 firmware 与 fuzz workspace 的 fmt/clippy/编译；xtask 的构建/检查调用带 `--locked`（`fmt` 除外）；maze 二进制补上 `finish` 的 0/1 与 `dylib:self` 测试；`assemble_unwind` 记录到 panic 时在退出返回非零。
 - 2026-11-30：v0.1 收口：R0.4 由 `tests/mnemonics.rs` 钉住助记符前缀规则；#23 的三处扩展陷阱改成编译期/构造期拒绝；#25 收尾（`Unload` 自指被宿主拒绝，`cyinea --json` 帮助文案改为 stderr，快照随之更新）；#26 的 bump 分配器按绝对地址对齐并用 CAS 推进，`FSIN` 改为精确位断言，固件增加 `allocator` 检查。
+- 2026-12-01：格式 v2 与类型化肌肉：`muscles` 改为 `{name, type}`（f32/i32/string），新增 `IEXCITE`/`SEXCITE`（`imm = muscle:16 | var_s:16`）、`vars_s` 表与 `input` 参数、变量/传感器列表；`.group` 删除（批量写入改由显式循环表达）；wire 协议升 v2，命令向量变成 f32/i32/string 三条按类型 rank 排列的数组；`--var name=value` 注入输入，trace 增加 i32/string 列；格式 major 升 2、ISA 版本升 2。`.snap` 与手工黄金镜像按新布局重生成，maze 的端到端输出未变。

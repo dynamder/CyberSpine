@@ -16,6 +16,7 @@ pub mod dummy;
 mod id;
 pub mod io;
 pub mod notice;
+pub mod params;
 pub mod records;
 pub mod report;
 pub mod runtime;
@@ -25,10 +26,11 @@ mod arbitration;
 
 pub use actions::{ActionDirectory, ActionError, ActionResolver};
 pub use backend::{Backend, BackendError, Shape, Snapshot};
-pub use cyberspine_core::exec::{Coroutine, Fault, InstanceId};
+pub use cyberspine_core::exec::{Coroutine, Fault, InstanceId, MuscleCommand};
 pub use decisions::{Log, LogError, Record, Replay, ReplayReport};
 pub use dummy::{Call, DummyBackend};
 pub use notice::into_diagnostic;
+pub use params::{Params, ParamsError, parse as parse_param};
 pub use records::{DecisionRecord, LoadLedger, Loaded, Records};
 pub use report::{Report, RoundTrace};
 pub use runtime::{

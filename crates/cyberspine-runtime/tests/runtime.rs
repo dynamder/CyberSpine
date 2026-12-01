@@ -19,6 +19,7 @@ use cyberspine_testkit::{
 };
 use std::marker::PhantomData;
 
+use cyberspine_runtime::MuscleCommand;
 use cyberspine_runtime::{
     Backend, Call, DummyBackend, FaultRecord, InstanceId, LoadError, Permissive, RigPolicy,
     Runtime, RuntimeConfig, Snapshot, Strict,
@@ -66,6 +67,10 @@ impl<B: Backend, P: RigPolicy> LoadOne for Runtime<B, P> {
 }
 
 /// `FEXCITE` once, `FLUSH` once, then yield forever without touching b2 again.
+fn f32_command(value: f32) -> Option<MuscleCommand> {
+    Some(MuscleCommand::F32(value))
+}
+
 fn publish_then_idle(muscle: usize, value: f32, rig: &Rig) -> Image {
     action(
         vec![
@@ -134,6 +139,7 @@ fn sampling_twice_reports_the_same_body_state() {
 
     let mut no_f: [f32; 0] = [];
     let mut no_i: [i32; 0] = [];
+    let mut no_muscle_i: [i32; 0] = [];
     let mut first = [0.0; 2];
     let mut second = [0.0; 2];
 
@@ -141,14 +147,16 @@ fn sampling_twice_reports_the_same_body_state() {
         .sample(&mut Snapshot {
             f: &mut no_f,
             i: &mut no_i,
-            muscles: &mut first,
+            muscles_f: &mut first,
+            muscles_i: &mut no_muscle_i,
         })
         .expect("the dummy backend cannot fail");
     backend
         .sample(&mut Snapshot {
             f: &mut no_f,
             i: &mut no_i,
-            muscles: &mut second,
+            muscles_f: &mut second,
+            muscles_i: &mut no_muscle_i,
         })
         .expect("the dummy backend cannot fail");
 
@@ -173,7 +181,7 @@ fn a_terminated_instance_contributes_on_its_last_tick_only() {
     host.tick().expect("the dummy backend cannot fail");
     assert_eq!(
         host.body().committed(),
-        &[Some(0.5)],
+        &[f32_command(0.5)],
         "the halt happens after the command was published"
     );
     assert_eq!(host.instances(), 0, "removed after the step");
@@ -276,7 +284,7 @@ fn a_published_value_is_held_by_the_instance_not_the_host() {
 
     for _ in 0..3 {
         host.tick().expect("the dummy backend cannot fail");
-        assert_eq!(host.body().committed(), &[Some(0.25)]);
+        assert_eq!(host.body().committed(), &[f32_command(0.25)]);
     }
     assert_eq!(host.instances(), 1, "the instance is still yielding");
 }
@@ -298,7 +306,7 @@ fn merge_is_decided_per_muscle() {
 
     assert_eq!(
         host.body().committed(),
-        &[Some(0.25), Some(0.5)],
+        &[f32_command(0.25), f32_command(0.5)],
         "each muscle is covered by the instance that published it"
     );
 }
@@ -314,7 +322,7 @@ fn a_later_instance_of_the_same_layer_wins() {
 
     host.tick().expect("the dummy backend cannot fail");
 
-    assert_eq!(host.body().committed(), &[Some(0.5)]);
+    assert_eq!(host.body().committed(), &[f32_command(0.5)]);
 }
 
 #[test]
@@ -332,7 +340,7 @@ fn a_higher_layer_wins_even_when_it_was_loaded_first() {
 
     host.tick().expect("the dummy backend cannot fail");
 
-    assert_eq!(host.body().committed(), &[Some(0.75)]);
+    assert_eq!(host.body().committed(), &[f32_command(0.75)]);
 }
 
 #[test]
@@ -350,7 +358,7 @@ fn a_higher_layer_that_publishes_nothing_does_not_shadow_a_lower_one() {
 
     host.tick().expect("the dummy backend cannot fail");
 
-    assert_eq!(host.body().committed(), &[Some(0.25)]);
+    assert_eq!(host.body().committed(), &[f32_command(0.25)]);
 }
 
 // ---------------------------------------------------------------------------
@@ -480,7 +488,11 @@ fn an_excitation_is_invisible_to_the_tick_that_made_it() {
         .expect("writer");
 
     let mut reader = action(vec![sense(1, 0), var_set(0, 1), yield_(), jump(-4)], &rig);
-    reader.push_var_f(&n("seen"), 0.0);
+    reader.push_var_f(
+        &n("seen"),
+        0.0,
+        cyberspine_core::binfmt::image::VarFlags::NONE,
+    );
     let reader_id = host.load_one(verified(reader)).expect("reader");
 
     host.tick().expect("the dummy backend cannot fail");
@@ -527,7 +539,7 @@ fn a_fault_removes_only_the_faulting_instance() {
 #[test]
 fn the_kth_backend_source_reads_the_kth_observable() {
     let rig = Rig::new("observe", 1)
-        .muscle(n("m"))
+        .muscle_f(n("m"))
         .sensor_f(n("up"))
         .sensor_f(n("down"))
         .sensor_i(n("ticks"));
@@ -647,7 +659,7 @@ fn an_unbound_image_still_has_to_fit_the_hosts_shape() {
         matches!(
             error,
             LoadError::ShapeMismatch {
-                table: "muscles",
+                table: "muscles_f",
                 declared: 2,
                 host: 1
             }
@@ -736,7 +748,7 @@ fn the_same_inputs_reproduce_the_same_trace() {
 
     assert_eq!(run(), run());
     assert_eq!(run()[0].0, 0);
-    assert_eq!(run()[0].1, vec![Some(0.5)]);
+    assert_eq!(run()[0].1, vec![f32_command(0.5)]);
 }
 
 // ---------------------------------------------------------------------------

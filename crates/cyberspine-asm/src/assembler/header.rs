@@ -16,11 +16,26 @@ use crate::assembler::{
     ident,
     text::{Located, quoted_string},
 };
+use cyberspine_manifest::MAX_LIST_LEN;
 
+/// The initial value of a variable declaration (`docs/asm.md` §3.2).
 #[derive(Debug, Clone, PartialEq)]
-pub struct GroupDef {
+pub enum VarInit<T> {
+    /// `= value`: an ordinary variable with a fixed initial value.
+    Value(T),
+    /// `input`: the host must supply a value; the image stores the type's zero.
+    RequiredInput,
+    /// `input = value`: the host may override the stored default.
+    DefaultedInput(T),
+}
+
+/// One `.var_*` declaration, before a list is expanded.
+#[derive(Debug, Clone, PartialEq)]
+pub struct VarDecl<T> {
     pub name: SmolStr,
-    pub members: Vec<SmolStr>,
+    /// `Some(n)` for `name[n]`; the elements are `name_0..name_{n-1}`.
+    pub len: Option<u32>,
+    pub init: VarInit<T>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -140,11 +155,9 @@ pub struct AsmHeader {
     /// The manifest path from `.rig`, resolved against the source file by the
     /// caller. `None` means the manifest has to come from `--rig`.
     pub rig: Option<SmolStr>,
-    /// Declared groups, each pinned to the line it was written on: their name
-    /// checks run during generation, but the place belongs to the declaration.
-    pub muscle_groups: Vec<Located<GroupDef>>,
-    pub vars_f: Vec<Located<(SmolStr, f32)>>,
-    pub vars_i: Vec<Located<(SmolStr, i32)>>,
+    pub vars_f: Vec<Located<VarDecl<f32>>>,
+    pub vars_i: Vec<Located<VarDecl<i32>>>,
+    pub vars_s: Vec<Located<VarDecl<SmolStr>>>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -155,9 +168,9 @@ pub enum HeaderStmt {
     MaxWait(f32),
     Description,
     Rig(SmolStr),
-    Group(GroupDef),
-    Varf { name: SmolStr, value: f32 },
-    VarI { name: SmolStr, value: i32 },
+    Varf(VarDecl<f32>),
+    VarI(VarDecl<i32>),
+    VarS(VarDecl<SmolStr>),
     Text,
 }
 
@@ -329,21 +342,14 @@ fn header_stmt<'i>(input: &mut Line<'i>) -> PResult<HeaderStmt> {
                 quoted_string,
             )?)
         }
-        "group" => HeaderStmt::Group(group(input)?),
-        "var_f" => {
-            space_after(input, "var_f")?;
-            let name = argument(input, "var_f", "a name", name_arg)?;
-            expect_eq(input, "var_f")?;
-            let value = argument(input, "var_f", "an f32", number::<f32>)?;
-            HeaderStmt::Varf { name, value }
-        }
-        "var_i" => {
-            space_after(input, "var_i")?;
-            let name = argument(input, "var_i", "a name", name_arg)?;
-            expect_eq(input, "var_i")?;
-            let value = argument(input, "var_i", "an i32", number::<i32>)?;
-            HeaderStmt::VarI { name, value }
-        }
+        "var_f" => HeaderStmt::Varf(var_decl(input, "var_f", "an f32", number::<f32>)?),
+        "var_i" => HeaderStmt::VarI(var_decl(input, "var_i", "an i32", number::<i32>)?),
+        "var_s" => HeaderStmt::VarS(var_decl(
+            input,
+            "var_s",
+            "a quoted string",
+            quoted_string.map(SmolStr::new),
+        )?),
         "text" => HeaderStmt::Text,
         _ => return cut_at(start, ParseErrorKind::UnknownDirective(SmolStr::new(dir))),
     };
@@ -352,25 +358,84 @@ fn header_stmt<'i>(input: &mut Line<'i>) -> PResult<HeaderStmt> {
     Ok(stmt)
 }
 
-fn group<'i>(input: &mut Line<'i>) -> PResult<GroupDef> {
-    space_after(input, "group")?;
-    let name = argument(input, "group", "a group name", name_arg)?;
-    expect_eq(input, "group")?;
+/// `.var_*` is `name ( '[' N ']' )? ( '=' value | 'input' ( '=' value )? )`.
+fn var_decl<'i, T, P>(
+    input: &mut Line<'i>,
+    directive: &'static str,
+    expected: &'static str,
+    value: P,
+) -> PResult<VarDecl<T>>
+where
+    P: Parser<Line<'i>, T, ErrMode<SyntaxError>>,
+{
+    space_after(input, directive)?;
+    let name = argument(input, directive, "a name", name_arg)?;
+    let len = list_len(input, directive)?;
+    let init = var_init(input, directive, expected, value)?;
+    Ok(VarDecl { name, len, init })
+}
 
-    let first = argument(input, "group", "a muscle name", name_arg)?;
-    let mut members = vec![first];
+fn list_len(input: &mut Line<'_>, directive: &'static str) -> PResult<Option<u32>> {
+    let rest = *input;
+    let Some(after) = rest.strip_prefix('[') else {
+        return Ok(None);
+    };
+    let Some(close) = after.find(']') else {
+        return cut_at(
+            rest,
+            ParseErrorKind::InvalidFieldValue {
+                directive,
+                expected: "a list length like `name[4]`",
+                found: token_snippet(rest),
+            },
+        );
+    };
+    let digits = &after[..close];
+    let len = digits
+        .parse::<u32>()
+        .ok()
+        .filter(|len| *len <= MAX_LIST_LEN);
+    let Some(len) = len.filter(|len| *len >= 1) else {
+        return cut_at(
+            rest,
+            ParseErrorKind::InvalidFieldValue {
+                directive,
+                expected: "a list length in 1..=4096",
+                found: token_snippet(rest),
+            },
+        );
+    };
+    *input = &after[close + 1..];
+    Ok(Some(len))
+}
 
-    // A manually driven loop (instead of `repeat`) keeps a dangling comma from
-    // being silently accepted as "end of members".
-    loop {
-        let separator: PResult<()> = (space0, ',', space0).void().parse_next(input);
-        if separator.is_err() {
-            break;
+fn var_init<'i, T, P>(
+    input: &mut Line<'i>,
+    directive: &'static str,
+    expected: &'static str,
+    value: P,
+) -> PResult<VarInit<T>>
+where
+    P: Parser<Line<'i>, T, ErrMode<SyntaxError>>,
+{
+    space0.parse_next(input)?;
+    let rest = *input;
+    if let Some(after) = rest.strip_prefix("input") {
+        let boundary = after.is_empty() || after.starts_with([' ', '\t', '\r', '\n', '=', '#']);
+        if boundary {
+            *input = after;
+            space0.parse_next(input)?;
+            if input.starts_with('=') {
+                expect_eq(input, directive)?;
+                let value = argument(input, directive, expected, value)?;
+                return Ok(VarInit::DefaultedInput(value));
+            }
+            return Ok(VarInit::RequiredInput);
         }
-        members.push(argument(input, "group", "a muscle name", name_arg)?);
     }
-
-    Ok(GroupDef { name, members })
+    expect_eq(input, directive)?;
+    let value = argument(input, directive, expected, value)?;
+    Ok(VarInit::Value(value))
 }
 
 fn finish_header_line(input: &mut Line<'_>) -> PResult<()> {
@@ -468,9 +533,9 @@ pub fn header(input: &mut &str) -> Result<AsmHeader, AsmParseErrors> {
     let mut parsing_fixed_header = ParsingFixedHeader::default();
     let mut description: Option<String> = None;
     let mut rig: Option<SmolStr> = None;
-    let mut muscle_groups: Vec<Located<GroupDef>> = Vec::new();
-    let mut vars_f: Vec<Located<(SmolStr, f32)>> = Vec::new();
-    let mut vars_i: Vec<Located<(SmolStr, i32)>> = Vec::new();
+    let mut vars_f: Vec<Located<VarDecl<f32>>> = Vec::new();
+    let mut vars_i: Vec<Located<VarDecl<i32>>> = Vec::new();
+    let mut vars_s: Vec<Located<VarDecl<SmolStr>>> = Vec::new();
     let mut errors = Vec::new();
     let mut header_end_line = None;
 
@@ -544,16 +609,16 @@ pub fn header(input: &mut &str) -> Result<AsmHeader, AsmParseErrors> {
                         };
                         push_field(result, location, &mut errors);
                     }
-                    HeaderStmt::Group(group_def) => muscle_groups.push(Located {
-                        item: group_def,
+                    HeaderStmt::Varf(decl) => vars_f.push(Located {
+                        item: decl,
                         location,
                     }),
-                    HeaderStmt::Varf { name, value } => vars_f.push(Located {
-                        item: (name, value),
+                    HeaderStmt::VarI(decl) => vars_i.push(Located {
+                        item: decl,
                         location,
                     }),
-                    HeaderStmt::VarI { name, value } => vars_i.push(Located {
-                        item: (name, value),
+                    HeaderStmt::VarS(decl) => vars_s.push(Located {
+                        item: decl,
                         location,
                     }),
                     // `.text` was handled above so it can end the loop before
@@ -580,9 +645,9 @@ pub fn header(input: &mut &str) -> Result<AsmHeader, AsmParseErrors> {
                     fixed,
                     description,
                     rig,
-                    muscle_groups,
                     vars_f,
                     vars_i,
+                    vars_s,
                 })
             } else {
                 sort_errors(&mut errors);

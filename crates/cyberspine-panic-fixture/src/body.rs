@@ -5,7 +5,7 @@
 //! panic and nothing earlier.
 
 use cyberspine_rig::{BoundFingerprint, Name, Rig};
-use cyberspine_runtime::{Backend, BackendError, Shape, Snapshot};
+use cyberspine_runtime::{Backend, BackendError, MuscleCommand, Shape, Snapshot};
 
 pub const RIG_JSON: &str = include_str!("../panic.rig.json");
 
@@ -14,7 +14,7 @@ pub const RIG_JSON: &str = include_str!("../panic.rig.json");
 pub const PANIC_REASON: &str = "the fixture body panics on purpose";
 
 pub fn rig() -> Rig {
-    Rig::new("panic", 1).muscle(Name::new("m0").expect("the fixture's name is an identifier"))
+    Rig::new("panic", 2).muscle_f(Name::new("m0").expect("the fixture's name is an identifier"))
 }
 
 pub struct Panicky {
@@ -42,7 +42,8 @@ impl Backend for Panicky {
 
     fn shape(&self) -> Shape {
         Shape {
-            muscles: 1,
+            muscles_f: 1,
+            muscles_i: 0,
             sensors_f: 0,
             sensors_i: 0,
         }
@@ -52,7 +53,11 @@ impl Backend for Panicky {
         panic!("{PANIC_REASON}")
     }
 
-    fn commit(&mut self, _commands: &[Option<f32>], _dt: f32) -> Result<(), BackendError> {
+    fn commit(
+        &mut self,
+        _commands: &[Option<MuscleCommand>],
+        _dt: f32,
+    ) -> Result<(), BackendError> {
         Ok(())
     }
 

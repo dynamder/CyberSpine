@@ -8,12 +8,12 @@
 use cyberspine_binfmt::image::Image;
 use cyberspine_binfmt::load::VerifiedImage;
 use cyberspine_isa::{Insn, OpCode};
-use cyberspine_rig::Name;
+use cyberspine_rig::{MuscleType, Name};
 use proptest::prelude::*;
 
 fn image_bytes() -> Vec<u8> {
     let mut image = Image::new(vec![Insn::new(OpCode::Yield), Insn::new(OpCode::Halt)]);
-    image.push_muscle(&Name::new("m0").expect("a legal name"));
+    image.push_muscle(&Name::new("m0").expect("a legal name"), MuscleType::F32);
     image.to_bytes()
 }
 

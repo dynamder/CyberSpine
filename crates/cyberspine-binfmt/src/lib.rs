@@ -12,13 +12,18 @@ extern crate alloc;
 pub mod debug;
 pub mod diag;
 pub mod image;
+pub mod input;
+pub mod literal;
 pub mod load;
 pub mod plan;
 pub mod reason;
 
 pub use debug::{DebugError, DebugInfo, DebugLabel, DebugLine};
 pub use diag::Warning;
-pub use image::{Image, MAX_IMAGE_LEN, NameRef, Names};
+pub use image::{Image, MAX_IMAGE_LEN, MAX_VAR_TEXT_LEN, NameRef, Names, VarFlags, VarI, VarS};
+pub use input::{
+    DEFAULTED_INPUT, Input, InputError, InputKind, InputValue, REQUIRED_INPUT, ResolvedInputs,
+};
 pub use load::{LoadError, VerifiedImage};
 pub use plan::{Plan, SensorFSource, SensorISource};
 pub use reason::{

@@ -17,7 +17,9 @@ fn the_clock_comes_from_the_image() {
 
 #[test]
 fn the_assembled_bytes_load_and_run() {
-    let rig = cyberspine_manifest::from_json(MANIFEST).expect("the shipped manifest parses");
+    let rig = cyberspine_manifest::from_json(MANIFEST)
+        .expect("the shipped manifest parses")
+        .rig;
     let bytes = assemble(SOURCE, &rig)
         .expect("the shipped source assembles")
         .to_bytes();
@@ -35,7 +37,10 @@ fn the_assembled_bytes_load_and_run() {
 
 #[test]
 fn a_manifest_that_disagrees_with_the_backend_is_refused() {
-    let swapped = MANIFEST.replace("\"forward\", \"backward\"", "\"backward\", \"forward\"");
+    let swapped = MANIFEST.replace(
+        "\"marker_red\", \"marker_blue\"",
+        "\"marker_blue\", \"marker_red\"",
+    );
     assert_ne!(swapped, MANIFEST);
 
     let error = match Session::open(SOURCE, &swapped, Body::linked()) {

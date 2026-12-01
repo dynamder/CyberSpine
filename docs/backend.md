@@ -191,11 +191,14 @@ cyberspine_backend::export! {
 Hello       = [version:u16, client:str]
 Welcome     = [version:u16, rig:str, build_id:str]
 Sample      = [seq:u32]
-SampleReply = [seq:u32, f:[f32], i:[i32], muscles:[f32]]
-Commit      = [seq:u32, dt:f32, mask:[u64], values:[f32]]
+SampleReply = [seq:u32, f:[f32], i:[i32], muscles_f:[f32], muscles_i:[i32]]
+Commit      = [seq:u32, dt:f32, mask:[u64], f:[f32], i:[i32], s:[str]]
 Step        = [seq:u32, dt:f32]
 Ack         = [seq:u32]
 Error       = [seq:u32, code:u16, message:str]
 ```
 
-`mask` 的第 `m` 位对应第 `m` 个肌肉（LSB first）。
+`mask` 的第 `m` 位对应第 `m` 个肌肉（LSB first）。`f`/`i`/`s` 是**按类型 rank** 排列的
+三条数组，长度分别等于该 rig 的 f32/i32/string 肌肉数；`mask` 未置位的条目必须是规范零
+（`+0.0` / `0` / `""`），否则拒绝。协议版本是 **2**；C 函数表（`csp_backend_v1`）不变，
+v1 body 在 `Hello`/`Welcome` 握手阶段被拒。

@@ -26,6 +26,8 @@
 
 use cyberspine_frame as frame;
 pub use cyberspine_frame::{FrameError, HEADER_LEN, MAX_FRAME_LEN};
+use cyberspine_rig::MuscleType;
+use cyberspine_runtime::MuscleCommand;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
@@ -34,7 +36,12 @@ pub const MAGIC: [u8; 4] = *b"CSPB";
 
 /// The protocol version this crate speaks. A peer that disagrees is refused
 /// before a single message is interpreted.
-pub const VERSION: u16 = 1;
+///
+/// 1 was the float-only command vector. **2** carries the three typed arrays
+/// (`f`, `i`, `s`) and the split muscle read-back (`muscles_f` / `muscles_i`);
+/// the C function table that carries the frames is unchanged, so the mismatch is
+/// caught by the version, not by a different ABI.
+pub const VERSION: u16 = 2;
 
 /// What this protocol pins in the shared frame head.
 const PROTOCOL: frame::Protocol = frame::Protocol {
@@ -103,20 +110,122 @@ pub struct SampleReply {
     pub seq: u32,
     pub f: Vec<f32>,
     pub i: Vec<i32>,
-    pub muscles: Vec<f32>,
+    /// The f32 muscles' read-backs, in muscle order.
+    pub muscles_f: Vec<f32>,
+    /// The i32 muscles' read-backs, in muscle order.
+    pub muscles_i: Vec<i32>,
 }
 
 /// Hand over this tick's merged command vector.
 ///
-/// `mask` has one bit per muscle, least significant bit first; `values` has one
-/// entry per muscle. A clear bit means "no instance published this muscle", which
-/// the body must read as "keep the last command", not "release".
+/// `mask` has one bit per muscle, least significant bit first. The three value
+/// arrays are per type and in muscle order: `f` for f32 muscles, `i` for i32 and
+/// `s` for string. A clear bit means "no instance published this muscle", which
+/// the body must read as "keep the last command", not "release"; its canonical
+/// value is `+0.0` / `0` / `""`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Commit {
     pub seq: u32,
     pub dt: f32,
     pub mask: Vec<u64>,
-    pub values: Vec<f32>,
+    pub f: Vec<f32>,
+    pub i: Vec<i32>,
+    pub s: Vec<String>,
+}
+
+impl Commit {
+    /// Build the canonical wire form of a merged command vector.
+    pub fn of(seq: u32, dt: f32, commands: &[Option<MuscleCommand>], types: &[MuscleType]) -> Self {
+        let mut commit = Self {
+            seq,
+            dt,
+            mask: Vec::new(),
+            f: Vec::new(),
+            i: Vec::new(),
+            s: Vec::new(),
+        };
+        commit.fill(seq, dt, commands, types);
+        commit
+    }
+
+    /// Re-fill this commit from a merged command vector, reusing its buffers.
+    pub fn fill(
+        &mut self,
+        seq: u32,
+        dt: f32,
+        commands: &[Option<MuscleCommand>],
+        types: &[MuscleType],
+    ) {
+        self.seq = seq;
+        self.dt = dt;
+        self.mask.clear();
+        self.mask.resize(types.len().div_ceil(64), 0);
+        self.f.clear();
+        self.i.clear();
+        self.s.clear();
+        for (index, ty) in types.iter().enumerate() {
+            match ty {
+                MuscleType::F32 => {
+                    self.f.push(match &commands[index] {
+                        Some(MuscleCommand::F32(value)) => *value,
+                        _ => 0.0,
+                    });
+                }
+                MuscleType::I32 => {
+                    self.i.push(match &commands[index] {
+                        Some(MuscleCommand::I32(value)) => *value,
+                        _ => 0,
+                    });
+                }
+                MuscleType::String => {
+                    self.s.push(match &commands[index] {
+                        Some(MuscleCommand::Str(value)) => value.to_string(),
+                        _ => String::new(),
+                    });
+                }
+            }
+            if commands[index].is_some() {
+                self.mask[index / 64] |= 1u64 << (index % 64);
+            }
+        }
+    }
+
+    /// Rebuild the merged vector a body's `commit` expects.
+    ///
+    /// The arrays are already canonical (`validate_commit` ran), so a clear bit
+    /// becomes `None` and a set bit reads the rank-th entry of its type.
+    pub fn commands(&self, types: &[MuscleType]) -> Vec<Option<MuscleCommand>> {
+        let mut commands = vec![None; types.len()];
+        let (mut f, mut i, mut s) = (0usize, 0usize, 0usize);
+        for (index, ty) in types.iter().enumerate() {
+            let rank = match ty {
+                MuscleType::F32 => {
+                    let rank = f;
+                    f += 1;
+                    rank
+                }
+                MuscleType::I32 => {
+                    let rank = i;
+                    i += 1;
+                    rank
+                }
+                MuscleType::String => {
+                    let rank = s;
+                    s += 1;
+                    rank
+                }
+            };
+            if !is_set(&self.mask, index) {
+                continue;
+            }
+            commands[index] = Some(match ty {
+                MuscleType::F32 => MuscleCommand::F32(self.f[rank]),
+                MuscleType::I32 => MuscleCommand::I32(self.i[rank]),
+                MuscleType::String => MuscleCommand::Str(self.s[rank].as_str().into()),
+            });
+        }
+        commands
+    }
 }
 
 /// Advance the body by one tick.
@@ -234,23 +343,56 @@ pub fn decode<T: DeserializeOwned>(payload: &[u8]) -> Result<T, WireError> {
     Ok(rmp_serde::decode::from_slice(payload)?)
 }
 
-/// Check a [`Commit`] against the body's muscle count, and its canonical form.
+/// Check a [`Commit`] against the body's muscle types, and its canonical form.
 ///
-/// The count is the body's, from the handshake; only the body and the host know
-/// it, so it is a parameter rather than a field that could disagree with `mask`.
-pub fn validate_commit(commit: &Commit, muscles: usize) -> Result<(), WireError> {
-    if commit.values.len() != muscles {
-        return Err(WireError::Commit("the value count does not match the rig"));
+/// The types are the body's, from the handshake; only the body and the host know
+/// them, so they are a parameter rather than a field that could disagree with
+/// `mask`.
+pub fn validate_commit(commit: &Commit, types: &[MuscleType]) -> Result<(), WireError> {
+    let count = |wanted: MuscleType| types.iter().filter(|ty| **ty == wanted).count();
+    let (f_count, i_count, s_count) = (
+        count(MuscleType::F32),
+        count(MuscleType::I32),
+        count(MuscleType::String),
+    );
+    if commit.f.len() != f_count || commit.i.len() != i_count || commit.s.len() != s_count {
+        return Err(WireError::Commit(
+            "the value counts do not match the rig's muscle types",
+        ));
     }
+    let muscles = types.len();
     if commit.mask.len() != muscles.div_ceil(64) {
         return Err(WireError::Commit("the mask length does not match the rig"));
     }
 
-    for (index, value) in commit.values.iter().enumerate() {
-        if !is_set(&commit.mask, index) && value.to_bits() != 0 {
-            return Err(WireError::Commit(
-                "a value is present under a clear mask bit",
-            ));
+    let (mut f, mut i, mut s) = (0usize, 0usize, 0usize);
+    for (index, ty) in types.iter().enumerate() {
+        let set = is_set(&commit.mask, index);
+        match ty {
+            MuscleType::F32 => {
+                if !set && commit.f[f].to_bits() != 0 {
+                    return Err(WireError::Commit(
+                        "an f32 value is present under a clear mask bit",
+                    ));
+                }
+                f += 1;
+            }
+            MuscleType::I32 => {
+                if !set && commit.i[i] != 0 {
+                    return Err(WireError::Commit(
+                        "an i32 value is present under a clear mask bit",
+                    ));
+                }
+                i += 1;
+            }
+            MuscleType::String => {
+                if !set && !commit.s[s].is_empty() {
+                    return Err(WireError::Commit(
+                        "a string value is present under a clear mask bit",
+                    ));
+                }
+                s += 1;
+            }
         }
     }
 

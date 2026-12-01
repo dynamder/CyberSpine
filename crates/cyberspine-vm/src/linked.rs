@@ -57,7 +57,7 @@ fn dummy_from_image(image: &VerifiedImage) -> Result<DummyBackend, BackendError>
     let mut rig = Rig::new("dummy", 0);
 
     for muscle in image.muscles() {
-        rig = rig.muscle(name(image.name(muscle.name))?);
+        rig = rig.muscle(name(image.name(muscle.name))?, muscle.ty);
     }
     for sensor in image.sensors_f() {
         if sensor.source == SensorSource::Backend {

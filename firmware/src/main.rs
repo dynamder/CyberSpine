@@ -145,7 +145,7 @@ fn check_arithmetic() {
     let image = VerifiedImage::verify(image).expect("the fixture is a legal image");
     let mut instance = Coroutine::new(image);
     assert_eq!(
-        instance.resume(&SensorsView::new(&[], &[], &[]), 0, 0.0),
+        instance.resume(&SensorsView::new(&[], &[], &[], &[]), 0, 0.0),
         Step::Halted
     );
 
@@ -186,7 +186,7 @@ fn check_control() {
     let image = VerifiedImage::verify(image).expect("the fixture is a legal image");
     let mut instance = Coroutine::new(image);
     assert_eq!(
-        instance.resume(&SensorsView::new(&[], &[], &[]), 0, 0.0),
+        instance.resume(&SensorsView::new(&[], &[], &[], &[]), 0, 0.0),
         Step::Halted
     );
     assert_eq!(instance.registers().get_i(reg(1)), 0);
@@ -203,17 +203,20 @@ fn check_commands() {
         Insn::new(OpCode::Flush),
         halt(),
     ]);
-    image.push_muscle(&muscle_name("m0"));
+    image.push_muscle(&muscle_name("m0"), cyberspine_core::rig::MuscleType::F32);
     let image = VerifiedImage::verify(image).expect("the fixture is a legal image");
     let mut instance = Coroutine::new(image);
 
     let sensed = [0.0];
     assert_eq!(
-        instance.resume(&SensorsView::new(&[], &[], &sensed), 0, 0.0),
+        instance.resume(&SensorsView::new(&[], &[], &sensed, &[]), 0, 0.0),
         Step::Halted
     );
     assert_eq!(instance.muscle_count(), 1);
-    assert_eq!(instance.published(0), Some(0.5));
+    assert_eq!(
+        instance.published(0),
+        Some(cyberspine_core::exec::MuscleCommand::F32(0.5))
+    );
 }
 
 fn check_suspend() {
@@ -227,7 +230,7 @@ fn check_suspend() {
     let mut instance = Coroutine::new(image);
 
     assert_eq!(
-        instance.resume(&SensorsView::new(&[], &[], &[]), 100, 0.0),
+        instance.resume(&SensorsView::new(&[], &[], &[], &[]), 100, 0.0),
         Step::Yielded
     );
     assert_eq!(
@@ -236,13 +239,13 @@ fn check_suspend() {
         "registers survive a suspend"
     );
 
-    match instance.resume(&SensorsView::new(&[], &[], &[]), 100, 0.0) {
+    match instance.resume(&SensorsView::new(&[], &[], &[], &[]), 100, 0.0) {
         Step::Waited { until } => assert_eq!(until, 119, "f32(0.3) at 60 Hz is 19 ticks"),
         other => panic!("expected a wait, got {other:?}"),
     }
 
     assert_eq!(
-        instance.resume(&SensorsView::new(&[], &[], &[]), 119, 0.0),
+        instance.resume(&SensorsView::new(&[], &[], &[], &[]), 119, 0.0),
         Step::Halted
     );
 }
@@ -259,7 +262,7 @@ fn check_fuel() {
     let mut instance = Coroutine::new(image);
 
     assert_eq!(
-        instance.resume(&SensorsView::new(&[], &[], &[]), 0, 0.0),
+        instance.resume(&SensorsView::new(&[], &[], &[], &[]), 0, 0.0),
         Step::Faulted(Fault::FuelExhausted { pc: 2 })
     );
 }

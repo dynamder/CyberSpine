@@ -57,7 +57,7 @@ of them share is the library `cyberspine-runtime`.
 
 ```bash
 cyinea -a action.csa
-cyinevm -i action.csp --ticks 120 --unpaced --trace > trace.tsv
+cyinevm -i action.csp --var target=sword --ticks 120 --unpaced --trace > trace.tsv
 cyinevm -i idle.csp -i walk.csp --ticks 300   # several images, one session
 ```
 

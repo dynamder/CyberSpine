@@ -4,8 +4,6 @@
 .fuel           4096
 .max_wait       600.0
 
-.group          brows   = brow_l, brow_r
-.group          corners = mouth_corner_l, mouth_corner_r
 
 
 .text
@@ -18,7 +16,8 @@ entry:
     FMOVI   f3, 0.85
     FMOVI   f4, 0.90
 
-    FEXCITE brows, f1
+    FEXCITE brow_l, f1
+    FEXCITE brow_r, f1
     FLUSH
 wait_brow:
     FSENSE  f5, brow_raise
@@ -27,7 +26,8 @@ wait_brow:
     JMP     wait_brow
 L_brow_ok:
 
-    FEXCITE corners, f1
+    FEXCITE mouth_corner_l, f1
+    FEXCITE mouth_corner_r, f1
     FLUSH
 wait_smile:
     FSENSE  f5, smile
@@ -38,8 +38,10 @@ L_smile_ok:
 
     WAIT    2.0
 
-    FEXCITE brows, f2
-    FEXCITE corners, f2
+    FEXCITE brow_l, f2
+    FEXCITE brow_r, f2
+    FEXCITE mouth_corner_l, f2
+    FEXCITE mouth_corner_r, f2
     FLUSH
     WAIT    0.5
 L_done:

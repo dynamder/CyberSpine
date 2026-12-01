@@ -9,7 +9,9 @@ use cyberspine_runtime::{Backend, Shape, Snapshot};
 
 #[test]
 fn the_manifest_and_the_code_declare_the_same_rig() {
-    let manifest = cyberspine_manifest::from_json(MANIFEST).expect("the shipped manifest parses");
+    let manifest = cyberspine_manifest::from_json(MANIFEST)
+        .expect("the shipped manifest parses")
+        .rig;
     assert_eq!(manifest, rig());
     assert_eq!(manifest.fingerprint(), rig().fingerprint());
 }
@@ -22,7 +24,8 @@ fn the_body_declares_the_rig_it_implements() {
     assert_eq!(
         body.shape(),
         Shape {
-            muscles: rig().muscles.len(),
+            muscles_f: rig().muscle_count(cyberspine_core::rig::MuscleType::F32),
+            muscles_i: 0,
             sensors_f: rig().sensors_f.len(),
             sensors_i: rig().sensors_i.len(),
         }
@@ -37,11 +40,13 @@ fn the_body_starts_on_the_maze_start_with_a_zero_odometer() {
     let mut body = MazeBackend::new();
     let mut f = vec![0.0; rig().sensors_f.len()];
     let mut i = vec![0; rig().sensors_i.len()];
-    let mut muscles = vec![0.0; rig().muscles.len()];
+    let mut muscles_f = vec![0.0; rig().muscle_count(cyberspine_core::rig::MuscleType::F32)];
+    let mut muscles_i = Vec::<i32>::new();
     body.sample(&mut Snapshot {
         f: &mut f,
         i: &mut i,
-        muscles: &mut muscles,
+        muscles_f: &mut muscles_f,
+        muscles_i: &mut muscles_i,
     })
     .expect("a linked body cannot fail");
 

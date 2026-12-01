@@ -52,7 +52,7 @@ fn name(index: usize) -> Name {
 fn image_with(muscles: usize) -> Image {
     let mut image = Image::new(vec![Insn::new(OpCode::Halt)]);
     for index in 0..muscles {
-        image.push_muscle(&name(index));
+        image.push_muscle(&name(index), cyberspine_core::rig::MuscleType::F32);
     }
     image.push_sensor_f(&name(muscles), SensorSource::Backend);
     image.push_sensor_f(&Name::new("dt").expect("legal"), SensorSource::BuiltinDt);
@@ -61,8 +61,16 @@ fn image_with(muscles: usize) -> Image {
         &Name::new("tick").expect("legal"),
         SensorSource::BuiltinTick,
     );
-    image.push_var_f(&name(muscles + 2), 0.5);
-    image.push_var_i(&name(muscles + 3), -7);
+    image.push_var_f(
+        &name(muscles + 2),
+        0.5,
+        cyberspine_core::binfmt::image::VarFlags::NONE,
+    );
+    image.push_var_i(
+        &name(muscles + 3),
+        -7,
+        cyberspine_core::binfmt::image::VarFlags::NONE,
+    );
     image
 }
 
@@ -86,10 +94,11 @@ fn loading_allocates_a_constant_number_of_times() {
         small, large,
         "loading must not allocate per name: 4 muscles took {small}, 4096 took {large}"
     );
-    // One code vector, five table vectors, one name arena, one reusable handle
-    // vector for the duplicate check, and the plan vectors built from them.
+    // One code vector, seven table vectors, one name arena, one reusable handle
+    // vector for the duplicate check, the per-table name-uniqueness vectors, and
+    // the plan vectors built from them.
     assert!(
-        small <= 11,
+        small <= 24,
         "expected the constant load path, got {small} allocations"
     );
 }

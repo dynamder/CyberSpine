@@ -17,7 +17,7 @@ use std::path::PathBuf;
 
 use cyberspine_backend::dylib;
 use cyberspine_rig::BoundFingerprint;
-use cyberspine_runtime::{Backend, Runtime, RuntimeConfig, Shape, Strict};
+use cyberspine_runtime::{Backend, MuscleCommand, Runtime, RuntimeConfig, Shape, Strict};
 use cyberspine_testkit as testkit;
 
 fn fixture() -> PathBuf {
@@ -25,7 +25,7 @@ fn fixture() -> PathBuf {
 }
 
 /// Four ticks of a program that publishes both muscles every tick.
-fn trace<B: Backend>(body: B) -> Vec<Vec<Option<f32>>> {
+fn trace<B: Backend>(body: B) -> Vec<Vec<Option<MuscleCommand>>> {
     let rig = body::rig();
     let image = testkit::verified(testkit::action(
         vec![
@@ -53,8 +53,9 @@ fn trace<B: Backend>(body: B) -> Vec<Vec<Option<f32>>> {
 
 #[test]
 fn the_fixture_manifest_and_body_declare_the_same_rig() {
-    let manifest =
-        cyberspine_manifest::from_json(body::RIG_JSON).expect("the fixture manifest parses");
+    let manifest = cyberspine_manifest::from_json(body::RIG_JSON)
+        .expect("the fixture manifest parses")
+        .rig;
 
     assert_eq!(manifest, body::rig());
 }
@@ -71,7 +72,8 @@ fn a_library_declares_the_same_body_as_the_linked_type() {
     assert_eq!(
         loaded.shape(),
         Shape {
-            muscles: 2,
+            muscles_f: 2,
+            muscles_i: 0,
             sensors_f: 1,
             sensors_i: 1
         }
@@ -87,7 +89,7 @@ fn a_library_produces_the_same_trace_as_the_linked_body() {
     assert_eq!(loaded, linked, "one body, two packagings, one trace");
     assert_eq!(
         linked[1],
-        vec![Some(0.5), Some(1.0)],
+        vec![Some(MuscleCommand::F32(0.5)), Some(MuscleCommand::F32(1.0)),],
         "the sensor crossed the boundary and drove the second muscle"
     );
 }
@@ -110,8 +112,9 @@ fn panic_fixture() -> PathBuf {
 
 #[test]
 fn the_panic_fixture_is_the_body_its_manifest_describes() {
-    let declared =
-        cyberspine_manifest::from_json(panic_body::RIG_JSON).expect("the manifest parses");
+    let declared = cyberspine_manifest::from_json(panic_body::RIG_JSON)
+        .expect("the manifest parses")
+        .rig;
 
     assert_eq!(declared, panic_body::rig());
     assert_eq!(

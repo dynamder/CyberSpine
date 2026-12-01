@@ -15,11 +15,13 @@ use cyberspine_backend::rpc;
 use cyberspine_backend::wire::{self, Failure, Hello, Kind, Sample, SampleReply};
 use cyberspine_frame as frame;
 use cyberspine_rig::BoundFingerprint;
-use cyberspine_runtime::{Backend, BackendError, Runtime, RuntimeConfig, Shape, Snapshot, Strict};
+use cyberspine_runtime::{
+    Backend, BackendError, MuscleCommand, Runtime, RuntimeConfig, Shape, Snapshot, Strict,
+};
 use cyberspine_testkit as testkit;
 
 /// Four ticks of a program that publishes both muscles every tick.
-fn trace<B: Backend>(body: B) -> Vec<Vec<Option<f32>>> {
+fn trace<B: Backend>(body: B) -> Vec<Vec<Option<MuscleCommand>>> {
     let rig = body::rig();
     let image = testkit::verified(testkit::action(
         vec![
@@ -67,7 +69,7 @@ fn a_remote_body_produces_the_same_trace_as_the_linked_body() {
 
 #[test]
 fn a_manifest_that_disagrees_with_the_body_never_gets_to_listen() {
-    let swapped = body::RIG_JSON.replace("\"m0\", \"m1\"", "\"m1\", \"m0\"");
+    let swapped = body::RIG_JSON.replace("\"name\": \"m0\"", "\"name\": \"nope\"");
     assert_ne!(swapped, body::RIG_JSON);
 
     let error = rpc::spawn(
@@ -148,7 +150,7 @@ impl Backend for PanicOnce {
         self.inner.sample(out)
     }
 
-    fn commit(&mut self, commands: &[Option<f32>], dt: f32) -> Result<(), BackendError> {
+    fn commit(&mut self, commands: &[Option<MuscleCommand>], dt: f32) -> Result<(), BackendError> {
         self.inner.commit(commands, dt)
     }
 
@@ -219,5 +221,5 @@ fn a_panicking_body_is_a_failure_and_the_connection_survives() {
     assert_eq!(reply.seq, 2);
     assert_eq!(reply.f.len(), 1);
     assert_eq!(reply.i.len(), 1);
-    assert_eq!(reply.muscles.len(), 2);
+    assert_eq!(reply.muscles_f.len(), 2);
 }

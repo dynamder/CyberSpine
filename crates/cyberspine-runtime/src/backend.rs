@@ -9,6 +9,7 @@
 
 use core::fmt;
 
+use cyberspine_core::exec::MuscleCommand;
 use cyberspine_core::rig::BoundFingerprint;
 use cyberspine_diag::{Cause, Code};
 
@@ -84,26 +85,32 @@ impl std::error::Error for BackendError {
     }
 }
 
-/// How much a backend has to report: the three snapshot lengths.
+/// How much a backend has to report: the four snapshot lengths.
 ///
 /// This is a *view* of the backend's rig, not a second truth: it is derived once
 /// from the same [`Rig`](cyberspine_core::rig::Rig) the fingerprint hashes. It
 /// exists so a mismatched image is refused at load time instead of making
 /// [`Backend::sample`] write past — or short of — the snapshot it was given.
+///
+/// There is no total `muscles` field: the merge vector is sized by the image,
+/// and the backend only fills the two read-back arrays. String muscles have no
+/// read-back at all.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Shape {
-    pub muscles: usize,
+    pub muscles_f: usize,
+    pub muscles_i: usize,
     pub sensors_f: usize,
     pub sensors_i: usize,
 }
 
 /// Everything the body reports about itself at one instant.
 ///
-/// The three arrays are the body's whole observable surface: its declared
-/// observables of each type, and the current value of every muscle. Their
-/// lengths come from the image, not from the backend (`docs/isa.md` §9.2): `f`
-/// and `i` are as long as the image's `SensorSource::Backend` entries, and
-/// `muscles` as long as its muscle table.
+/// The four arrays are the body's whole observable surface: its declared
+/// observables of each type, and the current value of every f32/i32 muscle.
+/// Their lengths come from the image, not from the backend (`docs/isa.md` §9.2):
+/// `f` and `i` are as long as the image's `SensorSource::Backend` entries,
+/// `muscles_f` as long as its f32 muscles and `muscles_i` as long as its i32
+/// muscles.
 ///
 /// A muscle read-back is a sensor like any other (`SensorSource::Muscle`), so it
 /// travels with the rest of the snapshot. That is what keeps one tick to one
@@ -113,7 +120,8 @@ pub struct Shape {
 pub struct Snapshot<'s> {
     pub f: &'s mut [f32],
     pub i: &'s mut [i32],
-    pub muscles: &'s mut [f32],
+    pub muscles_f: &'s mut [f32],
+    pub muscles_i: &'s mut [i32],
 }
 
 /// A controlled body: the thing whose state the program observes and drives.
@@ -175,7 +183,7 @@ pub trait Backend {
     /// `Some(0.0)`.
     ///
     /// Must not advance the body.
-    fn commit(&mut self, commands: &[Option<f32>], dt: f32) -> Result<(), BackendError>;
+    fn commit(&mut self, commands: &[Option<MuscleCommand>], dt: f32) -> Result<(), BackendError>;
 
     /// Advance the body by one fixed tick. The only place physical state moves.
     fn step(&mut self, dt: f32) -> Result<(), BackendError>;
@@ -196,7 +204,7 @@ impl<T: Backend + ?Sized> Backend for Box<T> {
         (**self).sample(out)
     }
 
-    fn commit(&mut self, commands: &[Option<f32>], dt: f32) -> Result<(), BackendError> {
+    fn commit(&mut self, commands: &[Option<MuscleCommand>], dt: f32) -> Result<(), BackendError> {
         (**self).commit(commands, dt)
     }
 

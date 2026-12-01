@@ -3,6 +3,7 @@
 use std::path::PathBuf;
 
 use cyberspine_arbiter::ArbiterSpec;
+use cyberspine_runtime::Params;
 
 /// When a run ends.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -41,6 +42,8 @@ pub struct Options {
     pub replay: Option<PathBuf>,
     /// Record every applied ruling here.
     pub decisions: Option<PathBuf>,
+    /// Host-supplied input values (`--var`).
+    pub params: Params,
 }
 
 /// A build capability an external backend or arbiter needs.

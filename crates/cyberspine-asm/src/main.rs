@@ -213,7 +213,7 @@ fn load_rig(cli: &CliArgs, asm: &Asm, sink: &mut Diagnostics) -> Result<Rig, u8>
     };
 
     match cyberspine_manifest::from_json(&text) {
-        Ok(rig) => Ok(rig),
+        Ok(manifest) => Ok(manifest.rig),
         Err(error) => {
             sink.push(Diagnostic::error(BAD_RIG, error.to_string()).at(Anchor::whole(artifact)));
             Err(exit::REJECTED)

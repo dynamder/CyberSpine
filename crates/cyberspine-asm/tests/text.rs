@@ -796,7 +796,6 @@ fn header_and_text_share_one_cursor() {
         ".clock hz = 60",
         ".fuel 4096",
         ".max_wait 600.0",
-        ".group brows = brow_l, brow_r",
         ".text",
         "entry:",
         "    FMOVI f1, 1.0",

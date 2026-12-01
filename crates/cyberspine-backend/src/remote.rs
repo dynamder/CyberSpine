@@ -16,8 +16,8 @@ use serde::de::DeserializeOwned;
 
 use cyberspine_diag::Code;
 use cyberspine_manifest::from_json;
-use cyberspine_rig::{BoundFingerprint, Rig};
-use cyberspine_runtime::{Backend, BackendError, Shape, Snapshot};
+use cyberspine_rig::{BoundFingerprint, MuscleType, Rig};
+use cyberspine_runtime::{Backend, BackendError, MuscleCommand, Shape, Snapshot};
 
 use crate::wire::{self, Ack, Commit, Failure, Hello, Kind, Sample, SampleReply, Step, Welcome};
 
@@ -37,6 +37,7 @@ pub struct RemoteBody<T: Transport> {
     rig: Rig,
     fingerprint: BoundFingerprint,
     shape: Shape,
+    types: Vec<MuscleType>,
     build_id: String,
     request: Vec<u8>,
     response: Vec<u8>,
@@ -82,9 +83,12 @@ impl<T: Transport> RemoteBody<T> {
             ));
         }
 
-        let rig = from_json(&welcome.rig).map_err(BackendError::new)?;
+        let manifest = from_json(&welcome.rig).map_err(BackendError::new)?;
+        let rig = manifest.rig;
+        let types: Vec<MuscleType> = rig.muscles.iter().map(|muscle| muscle.ty).collect();
         let shape = Shape {
-            muscles: rig.muscles.len(),
+            muscles_f: types.iter().filter(|ty| **ty == MuscleType::F32).count(),
+            muscles_i: types.iter().filter(|ty| **ty == MuscleType::I32).count(),
             sensors_f: rig.sensors_f.len(),
             sensors_i: rig.sensors_i.len(),
         };
@@ -94,6 +98,7 @@ impl<T: Transport> RemoteBody<T> {
             fingerprint: BoundFingerprint::of(&rig),
             rig,
             shape,
+            types,
             build_id: welcome.build_id,
             request,
             response,
@@ -101,7 +106,9 @@ impl<T: Transport> RemoteBody<T> {
                 seq: 0,
                 dt: 0.0,
                 mask: Vec::new(),
-                values: Vec::new(),
+                f: Vec::new(),
+                i: Vec::new(),
+                s: Vec::new(),
             },
             seq: 0,
             failure: None,
@@ -234,7 +241,8 @@ impl<T: Transport> Backend for RemoteBody<T> {
         }
         if reply.f.len() != self.shape.sensors_f
             || reply.i.len() != self.shape.sensors_i
-            || reply.muscles.len() != self.shape.muscles
+            || reply.muscles_f.len() != self.shape.muscles_f
+            || reply.muscles_i.len() != self.shape.muscles_i
         {
             return Err(self.fail(BackendError::message(
                 "the snapshot does not match the rig the body declared",
@@ -243,31 +251,21 @@ impl<T: Transport> Backend for RemoteBody<T> {
 
         out.f.copy_from_slice(&reply.f);
         out.i.copy_from_slice(&reply.i);
-        out.muscles.copy_from_slice(&reply.muscles);
+        out.muscles_f.copy_from_slice(&reply.muscles_f);
+        out.muscles_i.copy_from_slice(&reply.muscles_i);
         Ok(())
     }
 
-    fn commit(&mut self, commands: &[Option<f32>], dt: f32) -> Result<(), BackendError> {
+    fn commit(&mut self, commands: &[Option<MuscleCommand>], dt: f32) -> Result<(), BackendError> {
         self.check_alive()?;
-        let muscles = self.shape.muscles;
-        if commands.len() != muscles {
+        if commands.len() != self.types.len() {
             return Err(BackendError::message(
                 "the host merged a command vector of the wrong length",
             ));
         }
 
         let seq = self.next_seq();
-        self.commit.seq = seq;
-        self.commit.dt = dt;
-        self.commit.values.clear();
-        self.commit.values.resize(muscles, 0.0);
-        self.commit.mask.clear();
-        self.commit.mask.resize(muscles.div_ceil(64), 0);
-        for (index, command) in commands.iter().enumerate() {
-            let Some(value) = command else { continue };
-            self.commit.values[index] = *value;
-            self.commit.mask[index / 64] |= 1 << (index % 64);
-        }
+        self.commit.fill(seq, dt, commands, &self.types);
 
         if let Err(error) = wire::encode(Kind::Commit, &self.commit, &mut self.request) {
             return Err(self.fail(BackendError::new(error)));

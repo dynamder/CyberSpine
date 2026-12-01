@@ -10,7 +10,7 @@ use crate::assembler::{
     ident,
     text::{
         AsmInsn, AsmOperand,
-        imm::{imm_float, imm_ident, imm_int},
+        imm::{imm_float, imm_ident, imm_int, imm_ref},
         quoted_string,
         reg::reg,
     },
@@ -51,9 +51,10 @@ pub(crate) fn operand(input: &mut Line<'_>, sig: OperandParam) -> PResult<AsmOpe
         OperandParam::Imm(imm_type) => match imm_type {
             ImmType::F32 => imm_float.map(AsmOperand::new_imm_f32).parse_next(input),
             ImmType::I32 => imm_int.map(AsmOperand::new_imm_i32).parse_next(input),
-            ImmType::Index => imm_ident.map(AsmOperand::new_index).parse_next(input),
+            ImmType::Index => imm_ref.map(AsmOperand::new_index).parse_next(input),
             ImmType::JumpOffset => imm_ident.map(AsmOperand::new_target).parse_next(input),
             ImmType::Text => quoted_string.map(AsmOperand::new_text).parse_next(input),
+            ImmType::StrVar => imm_ref.map(AsmOperand::new_str_var).parse_next(input),
             ImmType::None => Ok(AsmOperand::ImmNone),
         },
     }
@@ -171,6 +172,7 @@ fn expected_operand(sig: OperandParam) -> &'static str {
         OperandParam::Imm(ImmType::Index) => "a declared name",
         OperandParam::Imm(ImmType::JumpOffset) => "a label",
         OperandParam::Imm(ImmType::Text) => "a quoted reason string",
+        OperandParam::Imm(ImmType::StrVar) => "a string variable name",
         OperandParam::Imm(ImmType::None) => "no operand",
     }
 }

@@ -108,6 +108,7 @@ pub(crate) fn open_run<B: Backend, P: RigPolicy>(
         resolver: open_actions(options)?,
         decisions: open_decisions(options)?,
         fallback: fallback(options.on_interrupt),
+        params: options.params.clone(),
     };
     let (mut runtime, _) = Runtime::start(
         body,

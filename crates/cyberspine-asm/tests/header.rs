@@ -12,7 +12,7 @@
 
 use cyberspine_asm::assembler::{
     AsmParseErrors, Location, ParseError, ParseErrorKind,
-    header::{AsmHeader, FixedHeader, GroupDef, header},
+    header::{AsmHeader, FixedHeader, VarDecl, VarInit, header},
     text::Located,
 };
 use smol_str::SmolStr;
@@ -32,6 +32,17 @@ fn located<T>(line: usize, item: T) -> Located<T> {
         item,
         location: Location::new(line, 1),
     }
+}
+
+fn var<T>(line: usize, name: &str, init: VarInit<T>) -> Located<VarDecl<T>> {
+    located(
+        line,
+        VarDecl {
+            name: SmolStr::new(name),
+            len: None,
+            init,
+        },
+    )
 }
 
 #[track_caller]
@@ -140,7 +151,6 @@ const FULL: &[&str] = &[
     ".fuel 4096",
     ".max_wait 600.0",
     ".rig \"rigs/live2d.rig.json\"",
-    ".group brows = brow_l, brow_r",
     ".var_f phase = 0.0",
     ".var_i state = 0",
     ".text",
@@ -156,15 +166,9 @@ fn expected_full() -> AsmHeader {
         },
         description: None,
         rig: Some(SmolStr::new("rigs/live2d.rig.json")),
-        muscle_groups: vec![located(
-            6,
-            GroupDef {
-                name: SmolStr::new("brows"),
-                members: vec![SmolStr::new("brow_l"), SmolStr::new("brow_r")],
-            },
-        )],
-        vars_f: vec![located(7, (SmolStr::new("phase"), 0.0))],
-        vars_i: vec![located(8, (SmolStr::new("state"), 0))],
+        vars_f: vec![var(6, "phase", VarInit::Value(0.0))],
+        vars_i: vec![var(7, "state", VarInit::Value(0))],
+        vars_s: Vec::new(),
     }
 }
 
@@ -190,8 +194,8 @@ fn control_variable_declaration_order_is_preserved() {
     assert_eq!(
         got.vars_i,
         vec![
-            located(5, (SmolStr::new("z"), 1)),
-            located(6, (SmolStr::new("y"), 2))
+            var(5, "z", VarInit::Value(1)),
+            var(6, "y", VarInit::Value(2))
         ]
     );
 }
@@ -212,7 +216,6 @@ fn control_header_with_no_name_tables_parses() {
             max_wait: 600.0,
         }
     );
-    assert!(got.muscle_groups.is_empty());
     assert!(got.vars_f.is_empty());
     assert!(got.vars_i.is_empty());
     assert_eq!(got.rig, None, "未给出 `.rig` 时由调用方决定 manifest");
@@ -234,47 +237,12 @@ fn control_partial_declarations_parse() {
         ".clock hz = 1",
         ".fuel 1",
         ".max_wait 1.0",
-        ".group brow = brow_l",
         ".var_f phase = 0.0",
         ".text",
     ]);
     let got = parse_ok(&src);
-    assert_eq!(
-        got.muscle_groups,
-        vec![located(
-            5,
-            GroupDef {
-                name: SmolStr::new("brow"),
-                members: vec![SmolStr::new("brow_l")],
-            }
-        )]
-    );
-    assert_eq!(got.vars_f, vec![located(6, (SmolStr::new("phase"), 0.0))]);
+    assert_eq!(got.vars_f, vec![var(5, "phase", VarInit::Value(0.0))]);
     assert!(got.vars_i.is_empty());
-}
-
-/// `group` 只有一个成员时不应被当成语法错误（`.group` 的成员表是 1..N）。
-#[test]
-fn control_group_may_have_a_single_member() {
-    let src = text(&[
-        ".layer 1",
-        ".clock hz = 1",
-        ".fuel 1",
-        ".max_wait 1.0",
-        ".group solo = brow_l",
-        ".text",
-    ]);
-    let got = parse_ok(&src);
-    assert_eq!(
-        got.muscle_groups,
-        vec![located(
-            5,
-            GroupDef {
-                name: SmolStr::new("solo"),
-                members: vec![SmolStr::new("brow_l")],
-            }
-        )]
-    );
 }
 
 /// §7 的完整例子就是用空行分隔小节的。
@@ -286,12 +254,10 @@ fn control_blank_lines_between_directives_are_allowed() {
 .fuel 4096
 .max_wait 600.0
 
-.group brows = brow_l
-
 .text
 ";
     let got = parse_ok(src);
-    assert_eq!(got.muscle_groups.len(), 1);
+    assert_eq!(got.fixed.layer, 10);
 }
 
 /// §2 行结构：`line ::= ... comment?`，注释是行尾的一部分。
@@ -428,22 +394,6 @@ fn a_missing_directive_name_is_reported() {
 }
 
 #[test]
-fn a_dangling_group_comma_is_rejected() {
-    let errors = parse_errors(&base_with(".group g = a,"));
-    assert_eq!(errors.len(), 1, "{errors:?}");
-    assert!(
-        matches!(
-            &errors[0].kind,
-            ParseErrorKind::MissingFieldValue {
-                directive: "group",
-                ..
-            }
-        ),
-        "{errors:?}"
-    );
-}
-
-#[test]
 fn independent_header_errors_are_all_reported() {
     let src = text(&[
         ".layer 10",
@@ -451,14 +401,13 @@ fn independent_header_errors_are_all_reported() {
         ".fuel 4096",
         ".max_wait 600.0",
         ".wobble 1",
-        ".group g = a",
         ".hey 2",
         ".text",
     ]);
     let errors = parse_errors(&src);
     assert_eq!(errors.len(), 2, "{errors:?}");
     assert_eq!(errors[0].location.line, 5);
-    assert_eq!(errors[1].location.line, 7);
+    assert_eq!(errors[1].location.line, 6);
 }
 
 // ---------------------------------------------------------------------------
@@ -509,7 +458,6 @@ const MALFORMED_MARKERS: &[(&str, &str, KindMatcher)] = &[
     (".clock 60", "既缺 hz 也缺 =", invalid_value),
     (".var_f phase 1.0", "缺 =", invalid_value),
     (".var_i state 0", "缺 =", invalid_value),
-    (".group brows brow_l, brow_r", "缺 =", invalid_value),
 ];
 
 #[test]
@@ -801,7 +749,7 @@ fn a_description_block_ends_at_the_next_declaration() {
     ]);
     let got = parse_ok(&src);
     assert_eq!(got.description.as_deref(), Some("hello"));
-    assert_eq!(got.vars_i, vec![located(7, (SmolStr::new("state"), 0))]);
+    assert_eq!(got.vars_i, vec![var(7, "state", VarInit::Value(0))]);
 }
 
 /// 块结束后，`header()` 的共享游标停在第一条指令上。
@@ -902,4 +850,108 @@ fn a_description_marker_may_be_indented_with_tabs() {
     ]);
     let got = parse_ok(&src);
     assert_eq!(got.description.as_deref(), Some("first\nsecond"));
+}
+
+// ---------------------------------------------------------------------------
+// 变量声明：input 与列表（`docs/asm.md` §3.2）
+// ---------------------------------------------------------------------------
+
+#[test]
+fn an_input_declaration_has_no_value() {
+    let src = text(&[
+        ".layer 1",
+        ".clock hz = 1",
+        ".fuel 1",
+        ".max_wait 1.0",
+        ".var_f gain input",
+        ".var_i slot input",
+        ".var_s item input",
+        ".text",
+    ]);
+    let got = parse_ok(&src);
+    assert_eq!(got.vars_f, vec![var(5, "gain", VarInit::RequiredInput)]);
+    assert_eq!(got.vars_i, vec![var(6, "slot", VarInit::RequiredInput)]);
+    assert_eq!(got.vars_s, vec![var(7, "item", VarInit::RequiredInput)]);
+}
+
+#[test]
+fn an_input_may_carry_a_default() {
+    let src = text(&[
+        ".layer 1",
+        ".clock hz = 1",
+        ".fuel 1",
+        ".max_wait 1.0",
+        ".var_f gain input = 0.5",
+        ".var_s item input = \"sword\"",
+        ".text",
+    ]);
+    let got = parse_ok(&src);
+    assert_eq!(
+        got.vars_f,
+        vec![var(5, "gain", VarInit::DefaultedInput(0.5))]
+    );
+    assert_eq!(
+        got.vars_s,
+        vec![var(
+            6,
+            "item",
+            VarInit::DefaultedInput(SmolStr::new("sword"))
+        )]
+    );
+}
+
+#[test]
+fn a_list_declaration_keeps_its_length() {
+    let src = text(&[
+        ".layer 1",
+        ".clock hz = 1",
+        ".fuel 1",
+        ".max_wait 1.0",
+        ".var_i slots[5] input",
+        ".text",
+    ]);
+    let got = parse_ok(&src);
+    assert_eq!(
+        got.vars_i,
+        vec![located(
+            5,
+            VarDecl {
+                name: SmolStr::new("slots"),
+                len: Some(5),
+                init: VarInit::RequiredInput,
+            }
+        )]
+    );
+}
+
+#[test]
+fn a_zero_length_list_is_rejected() {
+    let errors = parse_errors(&base_with(".var_i slots[0] = 0"));
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert!(
+        matches!(
+            &errors[0].kind,
+            ParseErrorKind::InvalidFieldValue {
+                directive: "var_i",
+                ..
+            }
+        ),
+        "{errors:?}"
+    );
+}
+
+#[test]
+fn an_input_keyword_must_be_a_whole_word() {
+    let errors = parse_errors(&base_with(".var_f x inputter = 1.0"));
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert!(
+        matches!(
+            &errors[0].kind,
+            ParseErrorKind::InvalidFieldValue {
+                directive: "var_f",
+                ..
+            }
+        ),
+        "{errors:?}"
+    );
 }

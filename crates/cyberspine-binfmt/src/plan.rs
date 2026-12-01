@@ -21,10 +21,12 @@ use alloc::vec::Vec;
 /// `f32` would lose its integer resolution after 2²⁴ ticks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SensorFSource {
-    /// The k-th `MUSCLE` entry in `sensors_f`: that muscle's read-back.
+    /// The k-th `MUSCLE` entry in `sensors_f`: the k-th f32 muscle's read-back.
     ///
-    /// M4 forces the first `muscles.len()` entries to be exactly `Muscle(k)` at
-    /// index `k`, so this is also the muscle index.
+    /// M4 forces the first `f32 muscle count` entries to be exactly `Muscle(k)`
+    /// at index `k`, so this is also the read-back's position in the backend's
+    /// `muscles_f` snapshot array — not the muscle's id when the muscle table
+    /// interleaves types.
     Muscle(usize),
     /// The k-th `BACKEND` entry in `sensors_f`.
     Backend(usize),
@@ -35,6 +37,10 @@ pub enum SensorFSource {
 /// Where an integer sensor reads from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SensorISource {
+    /// The k-th `MUSCLE` entry in `sensors_i`: the k-th i32 muscle's read-back.
+    ///
+    /// M4 forces the first `i32 muscle count` entries, exactly as for floats.
+    Muscle(usize),
     /// The k-th `BACKEND` entry in `sensors_i`.
     Backend(usize),
     /// The built-in `tick`: the host's tick counter, integer by construction.

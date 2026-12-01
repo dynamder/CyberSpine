@@ -59,8 +59,8 @@ fn a_halt_only_image_is_the_minimum_136_bytes() {
     // spec constant or derivable from a one-instruction, metadata-free image.
     let expected_header: [u8; 64] = [
         b'C', b'S', b'P', b'X', //  0  magic
-        0x40, 0x08, //  4  format_version = 1.1.0, packed 5/5/6
-        0x01, 0x00, //  6  isa_version = 1 (FLUSH landed without stepping it)
+        0x00, 0x10, //  4  format_version = 2.0.0, packed 5/5/6
+        0x02, 0x00, //  6  isa_version = 2 (typed muscles and string excite)
         0x00, 0x00, //  8  reserved_a = 0
         0x00, 0x00, // 10  flags = 0
         0x88, 0x00, 0x00, 0x00, // 12  file_len = 136
@@ -73,7 +73,7 @@ fn a_halt_only_image_is_the_minimum_136_bytes() {
         0x00, 0x00, 0x00, 0x00, // 36  var_f_count
         0x00, 0x00, 0x00, 0x00, // 40  var_i_count
         0x3C, 0x00, 0x00, 0x00, // 44  hz = 60
-        0x00, 0x00, 0x00, 0x00, // 48  reserved_b = 0
+        0x00, 0x00, 0x00, 0x00, // 48  var_s_count = 0
         0x00, 0x10, 0x00, 0x00, // 52  fuel = 4096
         0x00, 0x00, 0x16, 0x44, // 56  max_wait_bits = 600.0f32
         0x00, 0x00, 0x00, 0x00, // 60  reason_count = 0
@@ -121,11 +121,19 @@ fn the_header_is_exactly_96_bytes() {
 #[test]
 fn the_tables_are_gap_free_and_in_the_order_section_6_fixes() {
     let mut image = Image::new(code(&[with_ra(OpCode::Fexcite, 1), insn(OpCode::Halt)]));
-    image.push_muscle(&n("mouth"));
+    image.push_muscle(&n("mouth"), cyberspine_core::rig::MuscleType::F32);
     image.push_sensor_f(&n("dt"), SensorSource::BuiltinDt);
     image.push_sensor_i(&n("tick"), SensorSource::BuiltinTick);
-    image.push_var_f(&n("gain"), 0.5);
-    image.push_var_i(&n("count"), -7);
+    image.push_var_f(
+        &n("gain"),
+        0.5,
+        cyberspine_core::binfmt::image::VarFlags::NONE,
+    );
+    image.push_var_i(
+        &n("count"),
+        -7,
+        cyberspine_core::binfmt::image::VarFlags::NONE,
+    );
 
     let bytes = image.to_bytes();
 
@@ -133,6 +141,7 @@ fn the_tables_are_gap_free_and_in_the_order_section_6_fixes() {
     // immediately after the code section (§3). No length prefixes, no gaps.
     let mut expected = Vec::new();
     expected.extend_from_slice(b"mouth\0"); //                        muscles[0]
+    expected.push(0); //                                              type = f32
     expected.extend_from_slice(b"mouth\0"); //                        sensors_f[0] (read-back)
     expected.push(SensorSource::Muscle.to_u8());
     expected.extend_from_slice(b"dt\0"); //                           sensors_f[1]
@@ -141,8 +150,10 @@ fn the_tables_are_gap_free_and_in_the_order_section_6_fixes() {
     expected.push(SensorSource::BuiltinTick.to_u8());
     expected.extend_from_slice(b"gain\0"); //                         vars_f[0]
     expected.extend_from_slice(&0.5f32.to_bits().to_le_bytes());
+    expected.push(0); //                                              flags
     expected.extend_from_slice(b"count\0"); //                        vars_i[0]
     expected.extend_from_slice(&(-7i32).to_le_bytes());
+    expected.push(0); //                                              flags
 
     let tables = &bytes[HEADER_LEN + 2 * INSN_LEN..bytes.len() - HASH_LEN];
     assert_eq!(
@@ -158,6 +169,7 @@ fn the_tables_are_gap_free_and_in_the_order_section_6_fixes() {
     assert_eq!(u32_at(&bytes, 32), 1, "sensor_i_count");
     assert_eq!(u32_at(&bytes, 36), 1, "var_f_count");
     assert_eq!(u32_at(&bytes, 40), 1, "var_i_count");
+    assert_eq!(u32_at(&bytes, 48), 0, "var_s_count");
     assert_eq!(u32_at(&bytes, 12) as usize, bytes.len(), "file_len");
 }
 
@@ -194,7 +206,7 @@ fn a_sensor_is_a_name_then_one_source_byte() {
     .into_iter()
     .enumerate()
     {
-        image.push_muscle_only(&n(&format!("m{i}")));
+        image.push_muscle_only(&n(&format!("m{i}")), cyberspine_core::rig::MuscleType::F32);
         image.push_sensor_f(&n(&format!("m{i}")), source);
     }
 
@@ -210,7 +222,8 @@ fn a_sensor_is_a_name_then_one_source_byte() {
             0x00,
             "name must be NUL-terminated"
         );
-        cursor += name.len() + 1;
+        assert_eq!(bytes[cursor + name.len() + 1], 0, "type = f32");
+        cursor += name.len() + 2;
     }
 
     // sensors_f: sensor_f_count (name, src) pairs (§6.3).
@@ -294,8 +307,12 @@ fn writing_the_same_image_twice_gives_identical_bytes() {
     // choose, so there is nothing for a second run to decide differently.
     let build = || {
         let mut image = Image::new(code(&[insn(OpCode::Yield), insn(OpCode::Halt)]));
-        image.push_muscle(&n("jaw"));
-        image.push_var_f(&n("k"), f32::NAN);
+        image.push_muscle(&n("jaw"), cyberspine_core::rig::MuscleType::F32);
+        image.push_var_f(
+            &n("k"),
+            f32::NAN,
+            cyberspine_core::binfmt::image::VarFlags::NONE,
+        );
         image.to_bytes()
     };
     assert_eq!(build(), build());
@@ -310,8 +327,8 @@ fn push_muscle_keeps_the_readback_invariant() {
     // §6.2: sensors_f[m] must be muscles[m] read back. The helper makes that
     // impossible to forget for the common case.
     let mut image = Image::halt_only();
-    image.push_muscle(&n("a"));
-    image.push_muscle(&n("b"));
+    image.push_muscle(&n("a"), cyberspine_core::rig::MuscleType::F32);
+    image.push_muscle(&n("b"), cyberspine_core::rig::MuscleType::F32);
 
     assert_eq!(image.muscles().len(), 2);
     assert_eq!(image.sensors_f().len(), 2);
@@ -335,13 +352,13 @@ fn the_writer_emits_names_it_cannot_vouch_for() {
     // §9.2 M1 is the loader's rule. The writer has to be able to produce a bad
     // name, or `tests/load.rs` could not test that the loader rejects one.
     let mut image = Image::halt_only();
-    image.push_muscle_only(&raw_name(""));
+    image.push_muscle_only(&raw_name(""), cyberspine_core::rig::MuscleType::F32);
     image.push_sensor_f(&raw_name("9bad"), SensorSource::Muscle);
 
     let bytes = image.to_bytes();
     let tables = &bytes[HEADER_LEN + INSN_LEN..bytes.len() - HASH_LEN];
     assert_eq!(
-        tables, b"\x009bad\0\x00",
+        tables, b"\x00\x009bad\0\x00",
         "empty name is a bare NUL; source byte follows"
     );
 }

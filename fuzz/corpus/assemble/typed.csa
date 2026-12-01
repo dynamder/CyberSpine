@@ -1,0 +1,19 @@
+# Typed muscles, string inputs and list references.
+.layer 0
+.clock hz = 30
+.fuel 2048
+.max_wait 10.0
+
+.var_i slots[4] input
+.var_s item input = "sword"
+.var_f gain input = 1.0
+
+.text
+    IMOVI   i1, 2
+    IEXCITE use, i1
+    SEXCITE equip, item
+    FLUSH
+    FVGET   f1, gain
+    FEXCITE blink, f1
+    FLUSH
+    HALT

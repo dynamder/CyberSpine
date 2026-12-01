@@ -40,6 +40,32 @@ pub enum ImmType {
     /// A quoted reason template; the assembler interns the text and stores the
     /// table index in `imm` (`docs/isa.md` §4.8).
     Text,
+    /// A `.var_s` name. `SEXCITE` packs it with the muscle id into `imm`; the
+    /// two halves are extracted by [`string_excite_muscle`] /
+    /// [`string_excite_var`].
+    StrVar,
+}
+
+/// The width of one half of a [`SEXCITE`](OpCode::Sexcite) `imm`.
+///
+/// Both ids are 16 bits, so an image may declare at most `65536` muscles and
+/// `65536` string variables (`docs/isa.md` §4.10). The limits are checked by
+/// the assembler and the loader; this constant is the one place the split is
+/// written down.
+pub const EXCITE_ID_BITS: u32 = 16;
+pub const EXCITE_ID_LIMIT: u32 = 1 << EXCITE_ID_BITS;
+
+/// Pack the two operands of `SEXCITE` into its single `imm` field.
+pub const fn string_excite(muscle: u16, var: u16) -> u32 {
+    ((muscle as u32) << EXCITE_ID_BITS) | var as u32
+}
+
+pub const fn string_excite_muscle(imm: u32) -> u16 {
+    (imm >> EXCITE_ID_BITS) as u16
+}
+
+pub const fn string_excite_var(imm: u32) -> u16 {
+    (imm & (EXCITE_ID_LIMIT - 1)) as u16
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -185,6 +211,9 @@ macro_rules! operand {
     };
     (imm Text) => {
         OperandParam::Imm(ImmType::Text)
+    };
+    (imm StrVar) => {
+        OperandParam::Imm(ImmType::StrVar)
     };
 }
 
@@ -363,6 +392,12 @@ isa_table! {
 
     // 激发 0x80
     0x80 => Fexcite, "FEXCITE", "pending_values[imm] = f[ra]; pending_mask.set(imm)", (imm Index), (ra F);
+    // The integer and string forms are separate opcodes because the register
+    // file (or, for strings, the absence of one) has to be decidable from the
+    // opcode alone (`docs/isa.md` §11).
+    0x81 => Iexcite, "IEXCITE", "pending_values[imm] = i[ra]; pending_mask.set(imm)", (imm Index), (ra I);
+    // `imm = muscle:16 | var:16`; the string value is read from `vars_s[var]`.
+    0x82 => Sexcite, "SEXCITE", "pending_values[imm.hi] = vars_s[imm.lo]; pending_mask.set(imm.hi)", (imm Index), (imm StrVar);
 
     // 任务变量 0x90
     0x90 => Fvget, "FVGET", "f[rd] = vars_f[imm]", (rd F), (imm Index);

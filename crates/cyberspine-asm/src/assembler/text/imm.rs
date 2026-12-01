@@ -133,3 +133,30 @@ fn parse_float(token: &str) -> Option<f32> {
 pub(crate) fn imm_ident(input: &mut Line<'_>) -> PResult<SmolStr> {
     ident.map(SmolStr::new).parse_next(input)
 }
+
+/// A name or a list reference: `name` or `name[3]`.
+///
+/// The bracket form is kept in the operand text; the generator expands it, so
+/// the parser does not need to know whether the base is a list.
+pub(crate) fn imm_ref(input: &mut Line<'_>) -> PResult<SmolStr> {
+    let base = imm_ident(input)?;
+    let rest = *input;
+    let Some(after) = rest.strip_prefix('[') else {
+        return Ok(base);
+    };
+    let Some(close) = after.find(']') else {
+        return Err(ErrMode::Backtrack(SyntaxError::at(
+            input,
+            ParseErrorKind::Unexpected,
+        )));
+    };
+    let digits = &after[..close];
+    if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Err(ErrMode::Backtrack(SyntaxError::at(
+            input,
+            ParseErrorKind::Unexpected,
+        )));
+    }
+    *input = &after[close + 1..];
+    Ok(SmolStr::new(format!("{base}[{digits}]")))
+}

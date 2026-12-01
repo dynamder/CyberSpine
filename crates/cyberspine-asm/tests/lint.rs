@@ -31,20 +31,6 @@ fn a_targeted_label_is_not_reported() {
 }
 
 #[test]
-fn a_single_member_group_is_reported_at_its_use() {
-    let found = warnings(
-        ".group brows = brow_l\n.text\n    FMOVI   f1, 1.0\n    FEXCITE brows, f1\n    FLUSH\n    HALT\n",
-    );
-    assert_eq!(
-        found,
-        vec![(
-            Location::new(9, 5),
-            WarningKind::SingleMemberGroup("brows".into())
-        )]
-    );
-}
-
-#[test]
 fn warnings_are_ordered_by_position() {
     let found = warnings(".text\nfirst:\nsecond:\n    NOP\n    HALT\n");
     let lines: Vec<usize> = found.iter().map(|(location, _)| location.line).collect();

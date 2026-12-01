@@ -93,8 +93,8 @@ pub(crate) fn run_loop<B: Backend, P: RigPolicy>(
     if !options.quiet {
         let shape = runtime.shape();
         eprintln!(
-            "body: {} muscle(s), {} float sensor(s), {} integer sensor(s)",
-            shape.muscles, shape.sensors_f, shape.sensors_i
+            "body: {} float muscle(s), {} integer muscle(s), {} float sensor(s), {} integer sensor(s)",
+            shape.muscles_f, shape.muscles_i, shape.sensors_f, shape.sensors_i
         );
         eprintln!(
             "rig: {} at {} Hz, {} instance(s)",
@@ -108,6 +108,16 @@ pub(crate) fn run_loop<B: Backend, P: RigPolicy>(
                 loaded.id, loaded.layer, loaded.action
             );
         }
+    }
+
+    // A `--var` no initial image consumes is not an error (an arbiter may load
+    // an action that needs it), but a typo should be visible.
+    let unused = runtime.unused_params();
+    if !unused.is_empty() {
+        eprintln!(
+            "warning: no loaded image declares --var {}; it may be for an action an arbiter loads later",
+            unused.join(", ")
+        );
     }
 
     let mut trace = options

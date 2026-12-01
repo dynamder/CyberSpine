@@ -151,7 +151,7 @@ fn interrupt_image(reason: &str) -> VerifiedImage {
 
 /// `action` always appends `dt` and `tick`, so an instance needs one of each.
 fn sensors() -> SensorsView<'static> {
-    SensorsView::new(&[0.0], &[0], &[])
+    SensorsView::new(&[0.0], &[0], &[], &[])
 }
 
 #[test]

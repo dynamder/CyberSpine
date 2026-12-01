@@ -15,7 +15,7 @@ use std::collections::HashSet;
 use cyberspine_asm::assembler::Asm;
 use cyberspine_asm::assembler::text::{AsmOperand, TextItem};
 use cyberspine_core::isa::OpCode;
-use cyberspine_core::rig::{Name, Rig};
+use cyberspine_core::rig::{MuscleType, Name, Rig};
 
 fn is_reserved(name: &str) -> bool {
     if matches!(name, "dt" | "tick") {
@@ -29,36 +29,37 @@ fn is_reserved(name: &str) -> bool {
     !rest.is_empty() && rest.chars().all(|character| character.is_ascii_digit())
 }
 
-pub fn rig_for(asm: &Asm) -> Rig {
-    let mut muscles: Vec<&str> = Vec::new();
-    let mut sensors_f: Vec<&str> = Vec::new();
-    let mut sensors_i: Vec<&str> = Vec::new();
-
-    let groups: HashSet<&str> = asm
-        .header
-        .muscle_groups
-        .iter()
-        .map(|declared| declared.item.name.as_str())
-        .collect();
-
-    for declared in &asm.header.muscle_groups {
-        muscles.extend(declared.item.members.iter().map(|member| member.as_str()));
+/// `xs[3]` becomes the flat name `xs_3` the rig actually declares.
+fn flat(reference: &str) -> String {
+    match (reference.find('['), reference.strip_suffix(']')) {
+        (Some(open), Some(without_close)) => {
+            format!("{}_{}", &reference[..open], &without_close[open + 1..])
+        }
+        _ => reference.to_owned(),
     }
+}
+
+pub fn rig_for(asm: &Asm) -> Rig {
+    let mut muscles: Vec<(String, MuscleType)> = Vec::new();
+    let mut sensors_f: Vec<String> = Vec::new();
+    let mut sensors_i: Vec<String> = Vec::new();
 
     for item in &asm.text {
         let TextItem::Insn(insn) = &item.item else {
             continue;
         };
         for operand in &insn.operands {
-            let AsmOperand::Index(name) = operand else {
+            let AsmOperand::Index(reference) = operand else {
                 continue;
             };
-            let name = name.as_str();
-            if is_reserved(name) {
+            let name = flat(reference);
+            if is_reserved(&name) {
                 continue;
             }
             match insn.op {
-                OpCode::Fexcite if !groups.contains(name) => muscles.push(name),
+                OpCode::Fexcite => muscles.push((name, MuscleType::F32)),
+                OpCode::Iexcite => muscles.push((name, MuscleType::I32)),
+                OpCode::Sexcite => muscles.push((name, MuscleType::String)),
                 OpCode::Fsense => sensors_f.push(name),
                 OpCode::Isense => sensors_i.push(name),
                 _ => {}
@@ -68,21 +69,24 @@ pub fn rig_for(asm: &Asm) -> Rig {
 
     let mut seen = HashSet::new();
     let mut rig = Rig::new("fuzz", 1);
-    for name in muscles {
-        if seen.insert(name) {
-            rig = rig.muscle(Name::new(name).expect("the ident parser only produces identifiers"));
+    for (name, ty) in muscles {
+        if seen.insert(name.clone()) {
+            rig = rig.muscle(
+                Name::new(&name).expect("the ident parser only produces identifiers"),
+                ty,
+            );
         }
     }
     for name in sensors_f {
-        if seen.insert(name) {
+        if seen.insert(name.clone()) {
             rig =
-                rig.sensor_f(Name::new(name).expect("the ident parser only produces identifiers"));
+                rig.sensor_f(Name::new(&name).expect("the ident parser only produces identifiers"));
         }
     }
     for name in sensors_i {
-        if seen.insert(name) {
+        if seen.insert(name.clone()) {
             rig =
-                rig.sensor_i(Name::new(name).expect("the ident parser only produces identifiers"));
+                rig.sensor_i(Name::new(&name).expect("the ident parser only produces identifiers"));
         }
     }
     rig
