@@ -81,7 +81,7 @@ instr  ::= mnemonic operand ("," operand)*
 - 旧伪指令 `.muscle` / `.sensor_f` / `.sensor_i` 已删除，源码里出现即 `unknown directive` —— 名字只来自 manifest。
 - `dt` / `tick` 由语言内置，不在 manifest 里，也不能被声明。
 - 变量名在 f/i/s 三张表之间**唯一**；`name[i]` 展开成 `name_i`，展开名与显式声明同名即重复声明。
-- `input` 表示装载期由宿主注入：`input` 是必需，`input = v` 有默认值。字符串变量只能由源码默认值或输入提供，运行期没有修改指令。
+- `input` 表示装载期由宿主注入：`input` 是必需，`input = v` 有默认值。字符串变量只能由源码默认值或输入提供，运行期没有修改指令；字符串输入不超过 4096 字节（`MAX_VAR_TEXT_LEN`，与镜像内文本同一上限），超长按装载失败处理（`rt.input`）。
 - 列表只支持**字面量下标**；`name[2]` 在装配期解析成 `name_2`，不存在动态索引。
 - 引用了 manifest 中不存在的名字 → **汇编错误**（不是运行期的 VOID）。
 

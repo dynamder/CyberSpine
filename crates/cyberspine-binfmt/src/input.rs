@@ -16,7 +16,7 @@ use alloc::vec::Vec;
 
 use thiserror::Error;
 
-use crate::image::{Image, VarFlags};
+use crate::image::{Image, MAX_VAR_TEXT_LEN, VarFlags};
 use crate::literal::{parse_f32, parse_i32};
 
 /// The value type an input was declared with.
@@ -80,6 +80,12 @@ pub enum InputError {
         name: Box<str>,
         kind: InputKind,
         value: Box<str>,
+    },
+    #[error("input `{name}` is {len} bytes, above the {max}-byte limit for a string variable")]
+    TooLong {
+        name: Box<str>,
+        len: usize,
+        max: usize,
     },
 }
 
@@ -175,6 +181,13 @@ impl Image {
                         })?;
                 }
                 InputKind::String => {
+                    if raw.len() > MAX_VAR_TEXT_LEN {
+                        return Err(InputError::TooLong {
+                            name: input.name.into(),
+                            len: raw.len(),
+                            max: MAX_VAR_TEXT_LEN,
+                        });
+                    }
                     strings[input.target as usize] = Some(raw.into());
                 }
             }
@@ -196,7 +209,7 @@ pub const DEFAULTED_INPUT: VarFlags = VarFlags::defaulted_input();
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::image::{Image, VarFlags};
+    use crate::image::{Image, MAX_VAR_TEXT_LEN, VarFlags};
     use crate::load::VerifiedImage;
     use cyberspine_isa::OpCode;
     use cyberspine_rig::Name;
@@ -258,6 +271,40 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn a_string_value_at_the_text_cap_is_accepted_and_one_byte_more_is_not() {
+        let image = image();
+        let exact = "x".repeat(MAX_VAR_TEXT_LEN);
+        let resolved = image
+            .resolve_inputs(|name| match name {
+                "gain" => Some("1"),
+                "item" => Some(&exact),
+                _ => None,
+            })
+            .expect("the cap is inclusive");
+        assert_eq!(resolved.strings[0].as_deref(), Some(exact.as_str()));
+
+        let long = "x".repeat(MAX_VAR_TEXT_LEN + 1);
+        let error = image
+            .resolve_inputs(|name| match name {
+                "gain" => Some("1"),
+                "item" => Some(&long),
+                _ => None,
+            })
+            .expect_err("the value is one byte above the cap");
+        assert!(
+            matches!(
+                error,
+                InputError::TooLong {
+                    len,
+                    max: MAX_VAR_TEXT_LEN,
+                    ..
+                } if len == MAX_VAR_TEXT_LEN + 1
+            ),
+            "{error:?}"
+        );
     }
 
     #[test]

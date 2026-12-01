@@ -49,6 +49,8 @@ cyinevm -i <IMAGE> [-i <IMAGE> ...] [-b <SPEC>] [--on-interrupt stop|continue]
 
 `--var` 是宿主的默认绑定：仲裁器可以在 `Operation::Load` 里带自己的 `params`，那一份装载以它为准，其余名字仍回落到 `--var`（[`interrupt.md`](interrupt.md) §7.2）。两者是同一个 `Params` 类型，日志里的 `Load` 因此记下完整绑定。
 
+字符串输入不超过 4096 字节（与镜像内 `.var_s` 文本同一上限，`MAX_VAR_TEXT_LEN`）；超长按装载失败处理（`rt.input`，退出 3），裁决装载时则是 `Report::Action` 并跳过该动作。
+
 多个 `-i` 共享同一个时钟与同一个 body：每个镜像必须与第一个镜像的 `hz` 和 shape 一致，
 装载顺序就是恢复顺序与合并顺序（`isa.md` §8.4）。`--ticks 0` 会装载全部镜像、打开并校验
 `--replay`/`--actions`/`--decisions` 指向的东西，然后退出，适合一次性校验。

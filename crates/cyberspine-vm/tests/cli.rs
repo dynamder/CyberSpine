@@ -8,6 +8,7 @@ use std::process::Output;
 use std::time::Duration;
 
 use cyberspine_asm::assembler::{generate_image, generate_image_debug, parse};
+use cyberspine_core::binfmt::MAX_VAR_TEXT_LEN;
 use cyberspine_core::binfmt::load::VerifiedImage;
 use cyberspine_core::rig::Rig;
 use cyberspine_testkit::scratch_dir;
@@ -1526,6 +1527,28 @@ fn inputs_are_passed_with_var_and_render_in_the_trace() {
     assert!(
         stderr(&output).contains("item"),
         "stderr: {}",
+        stderr(&output)
+    );
+
+    let long = format!("item={}", "x".repeat(MAX_VAR_TEXT_LEN + 1));
+    let output = run(vec![
+        OsStr::new("-i"),
+        image.as_os_str(),
+        OsStr::new("--var"),
+        OsStr::new(&long),
+        OsStr::new("--ticks"),
+        OsStr::new("1"),
+        OsStr::new("--unpaced"),
+    ]);
+    assert_eq!(
+        output.status.code(),
+        Some(REJECTED),
+        "stderr: {}",
+        stderr(&output)
+    );
+    assert!(
+        stderr(&output).contains(&MAX_VAR_TEXT_LEN.to_string()),
+        "the cap is named: {}",
         stderr(&output)
     );
 }
