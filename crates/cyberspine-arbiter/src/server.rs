@@ -7,13 +7,14 @@
 pub use cyberspine_plugin::server::{Connection, Serve, panic_message};
 
 use crate::wire::{self, Failure, Hello, Kind, Rulings, Tick, Welcome, WireCause};
-use crate::{Arbiter, Decision, Operation};
+use crate::{Arbiter, Decision, Operation, Vocabulary};
 
 /// An arbiter plus the buffer its replies are built in.
 pub struct Server<A: Arbiter> {
     arbiter: A,
     build_id: String,
     reply: Vec<u8>,
+    body: Option<Vocabulary>,
 }
 
 impl<A: Arbiter> Server<A> {
@@ -22,6 +23,7 @@ impl<A: Arbiter> Server<A> {
             arbiter,
             build_id,
             reply: Vec::new(),
+            body: None,
         }
     }
 
@@ -70,6 +72,19 @@ impl<A: Arbiter> Server<A> {
                         wire::VERSION
                     )));
                 }
+                match &self.body {
+                    Some(body) if body != &hello.vocabulary => {
+                        return Err(protocol(
+                            "a second hello described a different body; one arbiter serves one body"
+                                .to_owned(),
+                        ));
+                    }
+                    Some(_) => {}
+                    None => {
+                        self.arbiter.open(hello.vocabulary.clone());
+                        self.body = Some(hello.vocabulary);
+                    }
+                }
                 let welcome = Welcome {
                     version: wire::VERSION,
                     build_id: self.build_id.clone(),
@@ -78,6 +93,11 @@ impl<A: Arbiter> Server<A> {
             }
 
             Kind::Tick => {
+                if self.body.is_none() {
+                    return Err(protocol(
+                        "a tick arrived before the hello; the arbiter has no body".to_owned(),
+                    ));
+                }
                 let tick: Tick = wire::decode(payload).map_err(protocol_error)?;
                 if connection.is_repeated(tick.seq) {
                     return Ok(());
@@ -159,7 +179,8 @@ fn first_overlong(decisions: &[Decision]) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::{Connection, Serve, Server};
-    use crate::wire::{self, Failure, Kind, Tick};
+    use crate::Vocabulary;
+    use crate::wire::{self, Failure, Hello, Kind, Tick};
 
     struct Exploding;
 
@@ -177,6 +198,19 @@ mod tests {
     fn a_panicking_arbiter_still_answers_one_frame() {
         let mut server = Server::new(Exploding, "build".to_owned());
         let mut connection = Connection::default();
+        let mut hello = Vec::new();
+        wire::encode(
+            Kind::Hello,
+            &Hello {
+                version: wire::VERSION,
+                client: "test".to_owned(),
+                vocabulary: Vocabulary::default(),
+            },
+            &mut hello,
+        )
+        .expect("the hello encodes");
+        server.answer_frame(&mut connection, &hello);
+
         let mut request = Vec::new();
         wire::encode(
             Kind::Tick,

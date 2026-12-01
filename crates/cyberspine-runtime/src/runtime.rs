@@ -2,9 +2,12 @@
 
 use core::marker::PhantomData;
 
-use cyberspine_arbiter::{Arbiter, ArbiterError, Notice, NoticeSource, TicketId};
+use cyberspine_arbiter::{
+    Arbiter, ArbiterError, Notice, NoticeSource, Sensors, TicketId, Vocabulary,
+};
 use cyberspine_core::binfmt::input::{InputError, ResolvedInputs};
 use cyberspine_core::binfmt::load::VerifiedImage;
+use cyberspine_core::binfmt::plan::{SensorFSource, SensorISource};
 use cyberspine_core::exec::{Coroutine, InstanceId, SensorsView};
 use cyberspine_core::rig::{BoundFingerprint, Fingerprint, MuscleType};
 
@@ -14,6 +17,7 @@ use crate::arbitration::{Arbitration, Effect};
 use crate::backend::{Backend, BackendError, Shape, Snapshot};
 use crate::decisions::{Log, LogError};
 use crate::params::{Consumed, Params};
+use crate::record::{Tape, TapeError};
 use crate::records::{Identity, Records};
 use crate::report::Report;
 use crate::scheduler::{FaultRecord, Scheduler, TraceIter};
@@ -25,6 +29,8 @@ pub struct Runtime<B: Backend, P: RigPolicy = Strict> {
     scheduler: Scheduler,
     arbitration: Arbitration,
     records: Records,
+    record: Option<Tape>,
+    vocabulary: Vocabulary,
     resolver: Option<Box<dyn ActionResolver>>,
     notices: Option<Box<dyn NoticeSource>>,
     params: Params,
@@ -75,12 +81,24 @@ impl SnapshotBuffers {
     fn view(&self) -> SensorsView<'_> {
         SensorsView::new(&self.f, &self.i, &self.muscles_f, &self.muscles_i)
     }
+
+    /// An owned copy of the same four arrays, for an event that outlives the tick.
+    fn sensors(&self) -> Sensors {
+        Sensors {
+            f: self.f.clone(),
+            i: self.i.clone(),
+            muscles_f: self.muscles_f.clone(),
+            muscles_i: self.muscles_i.clone(),
+        }
+    }
 }
 
 /// What a fresh VM is built with.
 pub struct RuntimeConfig {
     pub resolver: Option<Box<dyn ActionResolver>>,
     pub decisions: Option<Log>,
+    /// The run tape, opened by the host with the image it is about to start.
+    pub record: Option<Tape>,
     pub fallback: Fallback,
     /// Host-supplied input values (`cyinevm --var`). Applied per image load.
     pub params: Params,
@@ -91,6 +109,7 @@ impl Default for RuntimeConfig {
         Self {
             resolver: None,
             decisions: None,
+            record: None,
             fallback: Fallback::Stop,
             params: Params::default(),
         }
@@ -135,6 +154,7 @@ impl<B: Backend, P: RigPolicy> Runtime<B, P> {
         };
 
         let identity = Identity::of(&image);
+        let vocabulary = vocabulary(&image);
         let layer = image.header().layer;
         // The merge vector is image-sized; the body only fills the read-backs.
         let mut scheduler = Scheduler::new(image.muscles().len(), hz);
@@ -155,6 +175,8 @@ impl<B: Backend, P: RigPolicy> Runtime<B, P> {
                 scheduler,
                 arbitration: Arbitration::new(config.fallback),
                 records,
+                record: config.record,
+                vocabulary,
                 resolver: config.resolver,
                 notices: None,
                 params: config.params,
@@ -208,7 +230,8 @@ impl<B: Backend, P: RigPolicy> Runtime<B, P> {
         self.scheduler.remove(id)
     }
 
-    pub fn set_arbiter(&mut self, slot: ArbiterSlot) -> Vec<Notice> {
+    pub fn set_arbiter(&mut self, mut slot: ArbiterSlot) -> Vec<Notice> {
+        slot.arbiter.open(self.vocabulary.clone());
         let notices = self
             .notices
             .take()
@@ -235,6 +258,9 @@ impl<B: Backend, P: RigPolicy> Runtime<B, P> {
         self.body.sample(&mut self.snapshot.snapshot())?;
 
         let parked = self.scheduler.resume(&self.snapshot.view());
+        let tick = self.scheduler.now();
+        let sensors =
+            (self.record.is_some() || !parked.is_empty()).then(|| self.snapshot.sensors());
 
         let dt = self.scheduler.dt();
         let commands = self.scheduler.merge();
@@ -249,12 +275,22 @@ impl<B: Backend, P: RigPolicy> Runtime<B, P> {
             .as_ref()
             .map(|resolver| resolver.actions())
             .unwrap_or_default();
-        let poll = self
-            .arbitration
-            .poll(parked, &self.scheduler, &available, now);
+        let poll =
+            self.arbitration
+                .poll(parked, &self.scheduler, &available, now, sensors.as_ref());
 
         let mut reports = poll.reports;
         self.apply(poll.effects, &mut reports);
+
+        if let Some(tape) = self.record.as_mut() {
+            let sensors = sensors
+                .as_ref()
+                .expect("recording a tick implies a snapshot");
+            tape.tick(tick, sensors)?;
+            for record in &poll.decisions {
+                tape.ruling(record)?;
+            }
+        }
         self.records.write_decisions(poll.decisions)?;
 
         Ok(reports)
@@ -385,6 +421,12 @@ impl<B: Backend, P: RigPolicy> Runtime<B, P> {
         self.body.shape()
     }
 
+    /// What the body's slots are called. One per session: every image is bound to
+    /// the same rig, so the vocabulary never changes after the first load.
+    pub fn vocabulary(&self) -> &Vocabulary {
+        &self.vocabulary
+    }
+
     pub fn overruns(&self) -> u64 {
         self.overruns
     }
@@ -453,9 +495,13 @@ impl<B: Backend, P: RigPolicy> Runtime<B, P> {
         self.max_ticks_per_frame = ticks.max(1);
     }
 
-    /// Flush the decision log, when this run keeps one.
-    pub fn finish(self) -> Result<(), LogError> {
-        self.records.finish()
+    /// Close the tape and flush the decision log, when this run keeps either.
+    pub fn finish(self) -> Result<(), RuntimeError> {
+        if let Some(tape) = self.record {
+            tape.finish()?;
+        }
+        self.records.finish()?;
+        Ok(())
     }
 }
 
@@ -466,6 +512,8 @@ pub enum RuntimeError {
     Backend(#[from] BackendError),
     #[error(transparent)]
     Decisions(#[from] LogError),
+    #[error(transparent)]
+    Record(#[from] TapeError),
 }
 
 /// What a VM demands of an image's identity.
@@ -566,6 +614,52 @@ fn mark_consumed(consumed: &mut Consumed, params: &Params, coroutine: &Coroutine
             consumed.record(name);
         }
     }
+}
+
+/// The image's names, in the order a snapshot reports their values.
+///
+/// The muscle table is already in read-back order; the sensor tables are not, so
+/// their `Backend` slots are resolved through the plan instead of by iteration.
+pub fn vocabulary(image: &VerifiedImage) -> Vocabulary {
+    let mut muscles_f = Vec::new();
+    let mut muscles_i = Vec::new();
+    for muscle in image.muscles() {
+        let name: Box<str> = image.name(muscle.name).into();
+        match muscle.ty {
+            MuscleType::F32 => muscles_f.push(name),
+            MuscleType::I32 => muscles_i.push(name),
+            MuscleType::String => {}
+        }
+    }
+
+    Vocabulary {
+        muscles_f,
+        muscles_i,
+        sensors_f: observables_f(image),
+        sensors_i: observables_i(image),
+    }
+}
+
+fn observables_f(image: &VerifiedImage) -> Vec<Box<str>> {
+    let (count, _) = image.plan().backend_counts();
+    let mut names = vec![Box::<str>::default(); count];
+    for (sensor, source) in image.sensors_f().iter().zip(&image.plan().f) {
+        if let SensorFSource::Backend(slot) = source {
+            names[*slot] = image.name(sensor.name).into();
+        }
+    }
+    names
+}
+
+fn observables_i(image: &VerifiedImage) -> Vec<Box<str>> {
+    let (_, count) = image.plan().backend_counts();
+    let mut names = vec![Box::<str>::default(); count];
+    for (sensor, source) in image.sensors_i().iter().zip(&image.plan().i) {
+        if let SensorISource::Backend(slot) = source {
+            names[*slot] = image.name(sensor.name).into();
+        }
+    }
+    names
 }
 
 fn admit<B: Backend, P: RigPolicy>(

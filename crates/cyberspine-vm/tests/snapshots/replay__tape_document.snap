@@ -1,0 +1,5 @@
+---
+source: crates/cyberspine-vm/tests/replay.rs
+expression: text
+---
+{"schema":1,"hz":1000,"rig":"cfc8a723ab605f88f00f514156690500f8e6b4799235a7e25d267a89039aedb7","vocabulary":{"muscles_f":["brow_l","brow_r"],"muscles_i":[],"sensors_f":["smile"],"sensors_i":["mode"]},"vars":{},"records":[{"kind":"tick","tick":0,"sensors":{"f":[0.0],"i":[0],"muscles_f":[0.0,0.0],"muscles_i":[]}},{"kind":"tick","tick":1,"sensors":{"f":[0.0],"i":[0],"muscles_f":[0.5,0.0],"muscles_i":[]}},{"kind":"tick","tick":2,"sensors":{"f":[0.0],"i":[0],"muscles_f":[0.5,0.0],"muscles_i":[]}},{"kind":"tick","tick":3,"sensors":{"f":[0.0],"i":[0],"muscles_f":[0.5,0.0],"muscles_i":[]}}]}

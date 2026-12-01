@@ -29,6 +29,7 @@ body 有两种来源：
 ```text
 cyinevm -i <IMAGE> [-i <IMAGE> ...] [-b <SPEC>] [--on-interrupt stop|continue]
         [--var NAME=VALUE ...] [--ticks N | --until-halt] [--unpaced] [--trace] [-q]
+        [--record <PATH>] [--replay-run <PATH>]
 ```
 
 | 参数 | 含义 |
@@ -41,6 +42,8 @@ cyinevm -i <IMAGE> [-i <IMAGE> ...] [-b <SPEC>] [--on-interrupt stop|continue]
 | `--until-halt` | 所有实例结束后退出；与 `--ticks` 互斥 |
 | `--unpaced` | 不按真实时间睡眠；必须与 `--ticks` 一起使用 |
 | `--trace` | 每个 tick 向 stdout 写一行命令向量 |
+| `--record <PATH>` | 把这次运行写成纸带（sensor 流 + 裁决流），见 [`record.md`](record.md) |
+| `--replay-run <PATH>` | 从纸带精确重放：同一批镜像、不驱动 body；隐含 unpaced，长度由纸带决定 |
 | `--report <human\|json>` | 运行结束后向 stdout 写一次终态摘要；与 `--trace` 互斥 |
 | `--json` | 诊断与事件以 JSON Lines 写 stderr；隐含 `--quiet`（启动摘要会破坏 JSONL 流） |
 | `-q, --quiet` | 不打印启动摘要；dummy warning、fault 与中断报告仍然打印 |
@@ -55,9 +58,10 @@ cyinevm -i <IMAGE> [-i <IMAGE> ...] [-b <SPEC>] [--on-interrupt stop|continue]
 装载顺序就是恢复顺序与合并顺序（`isa.md` §8.4）。`--ticks 0` 会装载全部镜像、打开并校验
 `--replay`/`--actions`/`--decisions` 指向的东西，然后退出，适合一次性校验。
 
-输出路径不能是输入：`--decisions` 会截断它打开的文件，所以与任一 `-i` 镜像、`--replay`
-的录制、或 `-b dylib:` / `--interrupt dylib:` 指向的共享库相同的路径，在打开之前就被拒绝
-（`rt.output-overwrite`，退出 3），镜像字节不变。
+输出路径不能是输入：`--decisions` 与 `--record` 会截断它们打开的文件，所以与任一 `-i` 镜像、
+`--replay` / `--replay-run` 的录制、或 `-b dylib:` / `--interrupt dylib:` 指向的共享库相同的
+路径，在打开之前就被拒绝（`rt.output-overwrite`，退出 3），镜像字节不变。两个输出也不能指向
+同一个文件（`rt.output-conflict`，退出 3）。
 
 退出码：
 
@@ -65,9 +69,9 @@ cyinevm -i <IMAGE> [-i <IMAGE> ...] [-b <SPEC>] [--on-interrupt stop|continue]
 |---|---|
 | `0` | `--ticks`/`--until-halt` 正常结束、Ctrl-C、trace 管道关闭；中断本身不是错误 |
 | `2` | 命令行用法错误（clap 的约定） |
-| `3` | 输入被拒绝：格式、rig/shape/hz 与本次运行不符、镜像超过加载上限、输出路径与输入相同 |
+| `3` | 输入被拒绝：格式、rig/shape/hz 与本次运行不符、镜像超过加载上限、输出路径与输入相同、纸带与镜像不符（`rt.replay-rig` / `rt.replay-hz`） |
 | `4` | 运行异常结束：实例 fault |
-| `5` | 环境失败：镜像读不出、后端、仲裁器、trace/裁决日志、信号处理器、诊断写不进 stderr |
+| `5` | 环境失败：镜像读不出、后端、仲裁器、trace/裁决日志与纸带、信号处理器、诊断写不进 stderr |
 
 `--report json` 在每次实际运行结束后都会写出终态，包括镜像被拒、fault 与环境失败
 （唯一的例外是退出码 2：clap 在运行之前就结束了这次调用），字段见
@@ -201,7 +205,31 @@ tick	brow_l	brow_r
 
 ---
 
-## 6. Feature gate
+## 6. 纸带与回放
+
+`--record <PATH>` 把一次运行写成一份 JSON 文档：顶层是静态事实（schema、hz、rig 指纹、词汇表、
+`--var`），`records` 里只有两样东西——每 tick 的 sensor 快照和每一条被应用的裁决。
+
+`--replay-run <PATH>` 用这份纸带驱动一个不接后端的 mock body：`sample` 交回录制的读数，
+`commit` / `step` 空转，裁决直接从 `records` 里回放。命令、中断、fault 与结局都是纯 VM 的
+输出，重放时重新产生，所以 `--trace` / `--json` / `--report` 都照常可用，且 `--trace` 与录制
+时逐字节相同。
+
+纸带只支持**镜像精确匹配**的重放：
+
+- 录制里的 `rig` 必须等于 `-i` 镜像的指纹，否则 `rt.replay-rig`（退出 3）；
+- `hz` 必须相同，否则 `rt.replay-hz`（退出 3）；
+- shape 由词汇表和镜像的装载检查兜住（`rt.shape-mismatch`）。
+
+另外两条拒绝：纸带读不出或 schema 不认识（`rt.tape`，退出 5）；`--replay-run` 与
+`--backend` / `--interrupt` / `--replay` / `--var` / `--ticks` / `--until-halt` / `--unpaced` /
+`--record` 同用是用法错误（退出 2）。
+
+完整格式、为什么只有这两条流、以及纸带**不能**做什么，见 [`record.md`](record.md)。
+
+---
+
+## 7. Feature gate
 
 `cyberspine-vm` 的 features：
 
@@ -237,7 +265,7 @@ abi/server/spec 部分仍会编译，但 `dylib`/`rpc` 的实现及其依赖被�
 
 ---
 
-## 7. 静态链接自定义 body
+## 8. 静态链接自定义 body
 
 官方 linked body 是 `linked::Dummy`；`linked::Official` 是指向它的类型别名。要链接真实
 body，实现 `LinkedBody` 并把别名改成自己的类型：
@@ -271,7 +299,7 @@ pub type Official = MyBody;
 
 ---
 
-## 8. 非目标（v1）
+## 9. 非目标（v1）
 
 - `--permissive`：外部 body 始终 strict；dummy 的 `ShapeOnly` 是类型 `Policy` 决定的，
   不是命令行开关。
@@ -280,7 +308,7 @@ pub type Official = MyBody;
 
 ---
 
-## 9. 例子
+## 10. 例子
 
 ```bash
 # 官方 dummy：校验镜像能否运行，跑 120 tick 并输出 trace

@@ -9,8 +9,9 @@
 | 语言与格式 | 指令表、`.csp` 镜像、装配期名字绑定、rig 指纹 | [`isa.md`](docs/isa.md) [`binfmt.md`](docs/binfmt.md) [`asm.md`](docs/asm.md) |
 | 执行 | 定长 tick、sensor 快照、命令合并、fuel、`WAIT`/`YIELD`/`FLUSH` | [`exec.md`](docs/exec.md) |
 | 宿主 | 多实例、tick 循环、trace、fault、动作目录 | [`vm.md`](docs/vm.md) |
-| 中断 | `INTR`、原因模板（含 `{vs:name}` 字符串插值）、票据、多轮裁决、`Load`（可带输入参数）/`Silence`/`Restore` | [`interrupt.md`](docs/interrupt.md) |
+| 中断 | `INTR`、原因模板（含 `{vs:name}` 字符串插值）、票据、多轮裁决、`Load`（可带输入参数）/`Silence`/`Restore`；事件带身体读数，词汇表随握手一次交付 | [`interrupt.md`](docs/interrupt.md) |
 | 边界 | body 与仲裁器各三种打包；`--decisions` / `--replay` | [`backend.md`](docs/backend.md) |
+| 观测 | 纸带 `--record` 与精确重放 `--replay-run` | [`record.md`](docs/record.md) |
 | 工程 | 三平台 CI、MSRV 1.89、`thumbv7em` no_std、QEMU 固件；nightly 跑 4096 例属性、变异测试、fuzz 语料回放 | `.github/workflows/ci.yml`、`nightly.yml` |
 
 核心已足够支撑快路径；缺“写 → 跑 → 看 → 改”的回路与第一具真实身体。
@@ -41,19 +42,20 @@
 
 依赖：无。格式定在 [`binfmt.md`](docs/binfmt.md) §6.7。
 
-### H1 可观察性 ⬜ 2–3 周
+### H1 可观察性 🟡 只剩 R1.4
 
-感知只有一条路：录制 + 事后分析。`--trace` 是观察格式，`--decisions` 只记裁决，两者都不带世界状态。
+纸带只存两条外部输入流（sensor 快照与裁决），其余由纯 VM 重放重新产生；R1.1–R1.3 已交付，
+R1.4 未做。
 
 | 编号 | 交付 | 验收 |
 |---|---|---|
-| R1.1 | `--record <dir>`：单一时间轴 `timeline.jsonl`（tick、sensor 快照、合并命令、裁决），可选画面帧 | 录制不向 body 多发 `sample`，不改变任何 tick 的内容 |
-| R1.2 | 用录制中的输入重放，得到同一条轨迹 | 与 `--replay` 分开：一个回放裁决，一个回放 run |
-| R1.3 | `InterruptEvent` 携带世界状态（rig 名字 + 值），`reason` 文本保留给人 | 仲裁器读到数值，而不只是格式化字符串 |
+| R1.1 ✅ | `--record <file>`：一份 JSON 文档（hz / rig / 词汇表 / `--var` + `records` 的 tick 与 ruling） | 录制不向 body 多发 `sample`，不改变任何 tick 的内容；`--record` 前后 `--trace` 一致 |
+| R1.2 ✅ | `--replay-run <file>`：不驱动后端的精确重放，镜像必须精确匹配 | 重放 trace 与录制时逐字节相同；`rig`/`hz`/shape 不符各自被拒 |
+| R1.3 ✅ | `InterruptEvent` 携带身体读数（`Sensors`），词汇表在装配时交一次 | 仲裁器按名字取下标读到数值；maze 的 `--headless` 输出逐字不变 |
 | R1.4 | 导演通道：本地 JSON 控制面 `state` / `switch <action>` / `pause` / `param` | 无中断也能换动作；慢路径能主动探查 |
 
 依赖：R0.3。
-R1.3 改动 arbiter 线格式：升 `ABI_VERSION`，或引入 v2 帧。
+R1.3 把 CSPA 升到 4（事件带 `sensors`，握手带 `vocabulary`）。
 
 ### H2 第一具真实身体 ⬜ 3–4 周
 
@@ -173,3 +175,4 @@ L_next:
 - 2026-11-30：v0.1 收口：R0.4 由 `tests/mnemonics.rs` 钉住助记符前缀规则；#23 的三处扩展陷阱改成编译期/构造期拒绝；#25 收尾（`Unload` 自指被宿主拒绝，`cyinea --json` 帮助文案改为 stderr，快照随之更新）；#26 的 bump 分配器按绝对地址对齐并用 CAS 推进，`FSIN` 改为精确位断言，固件增加 `allocator` 检查。
 - 2026-12-01：裁决可带装载参数：`Operation::Load` 增加 `params`，按名绑定动作输入并覆盖宿主 `--var`，只对该实例生效；CSPA 协议升 v3，裁决日志的 `load` 记下完整绑定（旧录制仍可读）；`INTR` 原因模板新增 `{vs:name}`，字符串变量按原样插值；maze demo 改为一份 `maze.csa` + `turn` 装载参数，删掉两个方向镜像。
 - 2026-12-01：格式 v2 与类型化肌肉：`muscles` 改为 `{name, type}`（f32/i32/string），新增 `IEXCITE`/`SEXCITE`（`imm = muscle:16 | var_s:16`）、`vars_s` 表与 `input` 参数、变量/传感器列表；`.group` 删除（批量写入改由显式循环表达）；wire 协议升 v2，命令向量变成 f32/i32/string 三条按类型 rank 排列的数组；`--var name=value` 注入输入，trace 增加 i32/string 列；格式 major 升 2、ISA 版本升 2。`.snap` 与手工黄金镜像按新布局重生成，maze 的端到端输出未变。
+- 2026-12-02：纸带与精确重放（[`record.md`](docs/record.md)）：`--record <file>` 写一份 JSON 文档，`records` 里只有每 tick 的 sensor 快照与每条被应用的裁决；`--replay-run <file>` 用不驱动后端的 mock body 重放，镜像按 `rig`/`hz`/shape 校验，`--trace` 与录制逐字节相同。不存命令、中断、fault、结局，也不存镜像字节；跨镜像与开环试跑明确不做。CSPA 升 4：事件带 `sensors`，`Hello` 带 `vocabulary`，仲裁器在 `open` 时拿到名字表；`--decisions` 的行加上 `kind`（旧文件仍可读）。

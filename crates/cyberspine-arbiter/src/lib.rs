@@ -60,11 +60,153 @@ pub struct InstanceView {
     pub layer: u16,
 }
 
+/// What the body reported at the instant of the interrupt: the owned form of the
+/// VM's sensor view.
+///
+/// The four arrays line up with the backend's slots, not with the image's tables;
+/// their names and lengths are in the [`Vocabulary`] the host hands over in
+/// [`Arbiter::open`]. A `Sensors` without that vocabulary is a row of numbers.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Sensors {
+    #[serde(with = "floats")]
+    pub f: Vec<f32>,
+    pub i: Vec<i32>,
+    #[serde(with = "floats")]
+    pub muscles_f: Vec<f32>,
+    pub muscles_i: Vec<i32>,
+}
+
+/// The body's vocabulary: what each slot of a [`Sensors`] means.
+///
+/// One per session — every image of a run is bound to the same rig — so the host
+/// delivers it once, when it opens the arbiter, instead of repeating it on every
+/// event.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Vocabulary {
+    /// The f32 muscles, in read-back order (`Sensors::muscles_f`).
+    pub muscles_f: Vec<Box<str>>,
+    /// The i32 muscles, in read-back order (`Sensors::muscles_i`).
+    pub muscles_i: Vec<Box<str>>,
+    /// The backend's f32 observables, in slot order (`Sensors::f`).
+    pub sensors_f: Vec<Box<str>>,
+    /// The backend's i32 observables, in slot order (`Sensors::i`).
+    pub sensors_i: Vec<Box<str>>,
+}
+
+/// JSON has no NaN or infinities. A float crosses as a number when it is finite
+/// and as `"NaN"` / `"inf"` / `"-inf"` otherwise, which is also how `--trace`
+/// spells them. MessagePack takes the same road: the spelling round-trips, and
+/// the payload of a NaN was never part of the contract (`docs/isa.md` §G9).
+mod floats {
+    use core::fmt;
+
+    use serde::de::{self, Deserializer, SeqAccess, Visitor};
+    use serde::ser::{SerializeSeq, Serializer};
+
+    pub fn serialize<S: Serializer>(values: &[f32], serializer: S) -> Result<S::Ok, S::Error> {
+        let mut seq = serializer.serialize_seq(Some(values.len()))?;
+        for value in values {
+            seq.serialize_element(&Float(*value))?;
+        }
+        seq.end()
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<f32>, D::Error> {
+        struct Floats;
+
+        impl<'de> Visitor<'de> for Floats {
+            type Value = Vec<f32>;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+                formatter.write_str("a sequence of numbers and float spellings")
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                let mut values = Vec::with_capacity(seq.size_hint().unwrap_or(0));
+                while let Some(Float(value)) = seq.next_element()? {
+                    values.push(value);
+                }
+                Ok(values)
+            }
+        }
+
+        deserializer.deserialize_seq(Floats)
+    }
+
+    struct Float(f32);
+
+    impl serde::Serialize for Float {
+        fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            if self.0.is_finite() {
+                serializer.serialize_f32(self.0)
+            } else {
+                serializer.serialize_str(spell(self.0))
+            }
+        }
+    }
+
+    impl<'de> serde::Deserialize<'de> for Float {
+        fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+            struct One;
+
+            impl<'de> Visitor<'de> for One {
+                type Value = Float;
+
+                fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+                    formatter.write_str("a number, \"NaN\", \"inf\" or \"-inf\"")
+                }
+
+                fn visit_f64<E: de::Error>(self, value: f64) -> Result<Self::Value, E> {
+                    Ok(Float(value as f32))
+                }
+
+                fn visit_i64<E: de::Error>(self, value: i64) -> Result<Self::Value, E> {
+                    Ok(Float(value as f32))
+                }
+
+                fn visit_u64<E: de::Error>(self, value: u64) -> Result<Self::Value, E> {
+                    Ok(Float(value as f32))
+                }
+
+                fn visit_str<E: de::Error>(self, value: &str) -> Result<Self::Value, E> {
+                    parse(value).map(Float).ok_or_else(|| {
+                        E::invalid_value(
+                            de::Unexpected::Str(value),
+                            &"\"NaN\", \"inf\" or \"-inf\"",
+                        )
+                    })
+                }
+            }
+
+            deserializer.deserialize_any(One)
+        }
+    }
+
+    fn spell(value: f32) -> &'static str {
+        if value.is_nan() {
+            "NaN"
+        } else if value.is_sign_positive() {
+            "inf"
+        } else {
+            "-inf"
+        }
+    }
+
+    fn parse(text: &str) -> Option<f32> {
+        match text {
+            "NaN" => Some(f32::NAN),
+            "inf" => Some(f32::INFINITY),
+            "-inf" => Some(f32::NEG_INFINITY),
+            _ => None,
+        }
+    }
+}
+
 /// Everything an arbiter is allowed to know about one interrupt.
 ///
 /// It carries an id instead of the host's ticket: the ticket cannot be built
 /// outside the session, and an arbiter that could hold one could replay it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct InterruptEvent {
     pub ticket: TicketId,
     /// The instance that raised the interrupt. `Stop` addresses it implicitly;
@@ -85,6 +227,9 @@ pub struct InterruptEvent {
     /// `Load` is still validated by the host's loader.
     pub actions: Vec<Box<str>>,
     pub image_hash: [u8; 32],
+    /// The body at the instant the `INTR` executed, named by the vocabulary the
+    /// host passed to [`Arbiter::open`].
+    pub sensors: Sensors,
 }
 
 /// An atomic operation on the world around the interrupt.
@@ -290,12 +435,25 @@ impl std::error::Error for ArbiterError {}
 /// asynchronous one uses it for deadlines, and a replaying one uses it to
 /// release each recorded round at the tick it was originally applied.
 pub trait Arbiter {
+    /// The body the events belong to, delivered once before the first `deliver`.
+    ///
+    /// The host calls this when it installs an arbiter; a remote one receives the
+    /// vocabulary in its handshake instead, and the proxy's `open` is a no-op.
+    /// The default keeps arbiters that only read `reason` unchanged.
+    fn open(&mut self, vocabulary: Vocabulary) {
+        let _ = vocabulary;
+    }
+
     fn deliver(&mut self, event: InterruptEvent);
 
     fn take(&mut self, now: u64) -> Batch;
 }
 
 impl<T: Arbiter + ?Sized> Arbiter for Box<T> {
+    fn open(&mut self, vocabulary: Vocabulary) {
+        (**self).open(vocabulary);
+    }
+
     fn deliver(&mut self, event: InterruptEvent) {
         (**self).deliver(event);
     }

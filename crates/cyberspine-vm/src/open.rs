@@ -8,33 +8,46 @@ use cyberspine_core::binfmt::load::VerifiedImage;
 use cyberspine_runtime::io::read_image;
 use cyberspine_runtime::{
     ActionDirectory, ActionResolver, Backend, Fallback, Log, Params, RigPolicy, Runtime,
-    RuntimeConfig,
+    RuntimeConfig, Tape, vocabulary,
 };
 
 use crate::error::Error;
 use crate::options::{Feature, OnInterrupt, Options};
 
-/// Refuse an output path that is also an input.
+/// Refuse an output path that is also an input, or another output.
 pub(crate) fn guard_outputs(
     paths: &[PathBuf],
     options: &Options,
     body: Option<&BackendSpec>,
 ) -> Result<(), Error> {
-    let Some(output) = options.decisions.as_deref() else {
-        return Ok(());
-    };
+    let outputs: Vec<&Path> = [options.decisions.as_deref(), options.record.as_deref()]
+        .into_iter()
+        .flatten()
+        .collect();
+    if let [first, second, ..] = outputs.as_slice()
+        && same_file(first, second)
+    {
+        return Err(Error::OutputConflict {
+            first: first.to_path_buf(),
+            second: second.to_path_buf(),
+        });
+    }
+
     let inputs = paths
         .iter()
         .map(PathBuf::as_path)
         .chain(options.replay.as_deref())
+        .chain(options.replay_run.as_deref())
         .chain(body.and_then(BackendSpec::dylib_path))
         .chain(options.interrupt.as_ref().and_then(ArbiterSpec::dylib_path));
-    for input in inputs {
-        if same_file(output, input) {
-            return Err(Error::OutputOverwrite {
-                output: output.to_path_buf(),
-                input: input.to_path_buf(),
-            });
+    for output in outputs {
+        for input in inputs.clone() {
+            if same_file(output, input) {
+                return Err(Error::OutputOverwrite {
+                    output: output.to_path_buf(),
+                    input: input.to_path_buf(),
+                });
+            }
         }
     }
     Ok(())
@@ -112,6 +125,7 @@ pub(crate) fn open_run<B: Backend, P: RigPolicy>(
     let config = RuntimeConfig {
         resolver: open_actions(options)?,
         decisions: open_decisions(options)?,
+        record: open_tape(options, &image)?,
         fallback: fallback(options.on_interrupt),
         params: options.params.clone(),
     };
@@ -172,4 +186,29 @@ fn open_decisions(options: &Options) -> Result<Option<Log>, Error> {
         Some(path) => Ok(Some(Log::create(path)?)),
         None => Ok(None),
     }
+}
+
+/// The config a replay starts with: the recorded inputs, no tape of its own.
+pub(crate) fn replay_config(options: &Options, params: Params) -> Result<RuntimeConfig, Error> {
+    Ok(RuntimeConfig {
+        resolver: open_actions(options)?,
+        decisions: open_decisions(options)?,
+        record: None,
+        fallback: fallback(options.on_interrupt),
+        params,
+    })
+}
+
+fn open_tape(options: &Options, image: &VerifiedImage) -> Result<Option<Tape>, Error> {
+    let Some(path) = &options.record else {
+        return Ok(None);
+    };
+    let vocabulary = vocabulary(image);
+    Ok(Some(Tape::create(
+        path,
+        image.header().hz.get(),
+        image.header().rig,
+        &vocabulary,
+        &options.params,
+    )?))
 }

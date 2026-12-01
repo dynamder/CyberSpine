@@ -2,6 +2,7 @@
 
 use cyberspine_arbiter::{
     Arbiter, Batch, Decision, InterruptEvent, NoticeSource, Operation, Ruling as ArbiterRuling,
+    Vocabulary,
 };
 use cyberspine_runtime::{ArbiterSlot, Replay};
 
@@ -9,7 +10,10 @@ use crate::error::Error;
 use crate::options::{OnInterrupt, Options};
 
 /// The arbiter this run will consult.
-pub(crate) fn open_arbiter(options: &Options) -> Result<ArbiterSlot, Error> {
+pub(crate) fn open_arbiter(
+    options: &Options,
+    vocabulary: &Vocabulary,
+) -> Result<ArbiterSlot, Error> {
     if let Some(path) = &options.replay {
         let replay = Replay::load(path)?;
         let notices: Box<dyn NoticeSource> = Box::new(replay.report());
@@ -20,7 +24,7 @@ pub(crate) fn open_arbiter(options: &Options) -> Result<ArbiterSlot, Error> {
     }
     match &options.interrupt {
         Some(spec) => Ok(ArbiterSlot {
-            arbiter: spec.open()?,
+            arbiter: spec.open(vocabulary)?,
             notices: None,
         }),
         None => Ok(ArbiterSlot {

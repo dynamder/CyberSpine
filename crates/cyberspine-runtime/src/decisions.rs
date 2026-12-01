@@ -61,7 +61,8 @@ impl Log {
     }
 
     pub fn write(&mut self, record: &Record) -> Result<(), LogError> {
-        serde_json::to_writer(&mut self.out, record).map_err(|source| LogError::Encode {
+        let entry = crate::record::Entry::ruling(record);
+        serde_json::to_writer(&mut self.out, &entry).map_err(|source| LogError::Encode {
             path: self.path.clone(),
             source,
         })?;
@@ -119,6 +120,24 @@ struct ReplayStats {
 }
 
 impl Replay {
+    /// Answer from rulings that were already read, as a tape's are.
+    pub fn from_records(path: &Path, records: Vec<Record>) -> Self {
+        let mut script: HashMap<u64, VecDeque<Record>> = HashMap::new();
+        let total = records.len();
+        for record in records {
+            script.entry(record.ticket).or_default().push_back(record);
+        }
+        Self {
+            path: path.to_path_buf(),
+            script,
+            live: Vec::new(),
+            stats: Rc::new(ReplayStats {
+                total,
+                ..ReplayStats::default()
+            }),
+        }
+    }
+
     pub fn load(path: &Path) -> Result<Self, LogError> {
         let file = File::open(path).map_err(|source| LogError::Io {
             path: path.to_path_buf(),
@@ -351,6 +370,28 @@ mod tests {
         assert_eq!(record.operations, vec![Operation::load("use.csa")]);
     }
 
+    #[test]
+    fn a_written_ruling_names_its_kind() {
+        let root = scratch("kind");
+        let path = root.join("run.jsonl");
+        let mut log = Log::create(&path).expect("the log is created");
+        log.write(&Record::new(
+            TicketId::new(2),
+            5,
+            &ruling(Completion::Unfinished),
+        ))
+        .expect("the round is written");
+        log.finish().expect("the log closes");
+
+        let text = std::fs::read_to_string(&path).expect("the log reads");
+        assert!(text.starts_with(r#"{"kind":"ruling","ticket":2"#), "{text}");
+
+        let record: Record =
+            serde_json::from_str(text.trim()).expect("a tagged ruling still reads as a record");
+        assert_eq!(record.ticket, 2);
+        assert_eq!(record.tick, 5);
+    }
+
     fn scratch(name: &str) -> PathBuf {
         let root = std::env::temp_dir().join(format!("csp-log-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
@@ -370,6 +411,7 @@ mod tests {
             instances: Vec::new(),
             actions: Vec::new(),
             image_hash: [0; 32],
+            sensors: cyberspine_arbiter::Sensors::default(),
         }
     }
 

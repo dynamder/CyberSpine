@@ -9,8 +9,15 @@ use std::collections::VecDeque;
 
 use cyberspine_arbiter::{
     Arbiter, Batch, Completion, Decision, InstanceId, InterruptEvent, Operation, Params, Ruling,
-    TicketId,
+    TicketId, Vocabulary,
 };
+
+/// How many bumps the probe accumulates before it calls the junction stuck.
+///
+/// The program's `L_stuck` counts the same number before it raises the interrupt;
+/// the arbiter checks it so a `maze.csa` interrupt that is *not* a stuck probe is
+/// retired instead of handed a back-off it does not need.
+const STUCK_BUMPS: i32 = 4;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Turn {
@@ -50,6 +57,7 @@ pub struct Junction {
     holding: VecDeque<(TicketId, u64, InstanceId)>,
     retire: VecDeque<(TicketId, InstanceId)>,
     next: Turn,
+    bumps: Option<usize>,
 }
 
 impl Junction {
@@ -59,7 +67,14 @@ impl Junction {
             holding: VecDeque::new(),
             retire: VecDeque::new(),
             next: Turn::Left,
+            bumps: None,
         }
+    }
+
+    fn bumps(&self, event: &InterruptEvent) -> i32 {
+        self.bumps
+            .and_then(|index| event.sensors.i.get(index).copied())
+            .unwrap_or(0)
     }
 }
 
@@ -70,11 +85,19 @@ impl Default for Junction {
 }
 
 impl Arbiter for Junction {
+    fn open(&mut self, vocabulary: Vocabulary) {
+        self.bumps = vocabulary
+            .sensors_i
+            .iter()
+            .position(|name| name.as_ref() == "bumps");
+    }
+
     fn deliver(&mut self, event: InterruptEvent) {
-        if matches!(
+        let maze = matches!(
             event.action.as_ref(),
             "maze.csa" | "maze_left.csa" | "maze_right.csa"
-        ) {
+        );
+        if maze && self.bumps(&event) >= STUCK_BUMPS {
             self.fresh
                 .push_back((event.ticket, event.tick, event.instance));
         } else {
@@ -141,5 +164,54 @@ fn finished(note: &str, instance: InstanceId) -> Ruling {
         note: note.into(),
         operations: vec![Operation::Stop { instance }],
         completion: Completion::Finished,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cyberspine_arbiter::{Sensors, TicketId};
+
+    fn event(bumps: i32) -> InterruptEvent {
+        InterruptEvent {
+            ticket: TicketId::new(1),
+            instance: InstanceId::new(0),
+            pc: 0,
+            tick: 7,
+            format: "no progress".into(),
+            reason: "no progress".into(),
+            action: "maze.csa".into(),
+            instances: Vec::new(),
+            actions: Vec::new(),
+            image_hash: [0; 32],
+            sensors: Sensors {
+                i: vec![bumps],
+                ..Sensors::default()
+            },
+        }
+    }
+
+    fn opened() -> Junction {
+        let mut arbiter = Junction::new();
+        arbiter.open(Vocabulary {
+            sensors_i: vec!["bumps".into()],
+            ..Vocabulary::default()
+        });
+        arbiter
+    }
+
+    #[test]
+    fn a_stuck_probe_is_answered_with_a_back_off() {
+        let mut arbiter = opened();
+        arbiter.deliver(event(STUCK_BUMPS));
+        assert_eq!(arbiter.fresh.len(), 1, "{:?}", arbiter.retire);
+    }
+
+    #[test]
+    fn a_maze_interrupt_below_the_probe_is_retired() {
+        let mut arbiter = opened();
+        arbiter.deliver(event(STUCK_BUMPS - 1));
+        assert!(arbiter.fresh.is_empty());
+        assert_eq!(arbiter.retire.len(), 1);
     }
 }

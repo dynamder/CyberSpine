@@ -22,7 +22,7 @@ use cyberspine_plugin::spec::{self, Spelling, Target};
 
 pub use cyberspine_plugin::spec::SpecError;
 
-use crate::{Arbiter, ArbiterError};
+use crate::{Arbiter, ArbiterError, Vocabulary};
 
 const SPELLING: Spelling = Spelling {
     noun: "arbiter",
@@ -54,11 +54,12 @@ impl ArbiterSpec {
     /// The arbiter this spec names, boxed so the caller stays non-generic.
     ///
     /// The handshake runs here, which is the point: an arbiter that cannot
-    /// introduce itself fails at startup instead of in the middle of a tick.
-    pub fn open(&self) -> Result<Box<dyn Arbiter>, ArbiterError> {
+    /// introduce itself fails at startup instead of in the middle of a tick. The
+    /// body's vocabulary travels with it, once.
+    pub fn open(&self, vocabulary: &Vocabulary) -> Result<Box<dyn Arbiter>, ArbiterError> {
         match self {
-            Self::Dylib(path) => dylib(path),
-            Self::Rpc(address) => rpc(address),
+            Self::Dylib(path) => dylib(path, vocabulary),
+            Self::Rpc(address) => rpc(address, vocabulary),
         }
     }
 
@@ -75,24 +76,24 @@ impl ArbiterSpec {
 }
 
 #[cfg(feature = "dylib")]
-fn dylib(path: &Path) -> Result<Box<dyn Arbiter>, ArbiterError> {
-    Ok(Box::new(crate::dylib::open(path)?))
+fn dylib(path: &Path, vocabulary: &Vocabulary) -> Result<Box<dyn Arbiter>, ArbiterError> {
+    Ok(Box::new(crate::dylib::open(path, vocabulary)?))
 }
 
 #[cfg(not(feature = "dylib"))]
-fn dylib(_path: &Path) -> Result<Box<dyn Arbiter>, ArbiterError> {
+fn dylib(_path: &Path, _vocabulary: &Vocabulary) -> Result<Box<dyn Arbiter>, ArbiterError> {
     Err(ArbiterError::new(
         "this build has no `dylib` feature, so it cannot load a shared library",
     ))
 }
 
 #[cfg(feature = "rpc")]
-fn rpc(address: &str) -> Result<Box<dyn Arbiter>, ArbiterError> {
-    Ok(Box::new(crate::rpc::connect(address)?))
+fn rpc(address: &str, vocabulary: &Vocabulary) -> Result<Box<dyn Arbiter>, ArbiterError> {
+    Ok(Box::new(crate::rpc::connect(address, vocabulary)?))
 }
 
 #[cfg(not(feature = "rpc"))]
-fn rpc(_address: &str) -> Result<Box<dyn Arbiter>, ArbiterError> {
+fn rpc(_address: &str, _vocabulary: &Vocabulary) -> Result<Box<dyn Arbiter>, ArbiterError> {
     Err(ArbiterError::new(
         "this build has no `rpc` feature, so it cannot open a connection",
     ))

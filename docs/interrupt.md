@@ -259,6 +259,23 @@ pub struct InterruptEvent {
     pub instances: Vec<InstanceView>,
     pub actions: Vec<Box<str>>,         // 可 Load 的引用（提示，不是白名单）
     pub image_hash: [u8; 32],
+    pub sensors: Sensors,            // 中断那一 tick 的身体读数
+}
+
+// 四个数组与后端槽位一一对应；名字在 open 时给一次。
+pub struct Sensors {
+    pub f: Vec<f32>,
+    pub i: Vec<i32>,
+    pub muscles_f: Vec<f32>,
+    pub muscles_i: Vec<i32>,
+}
+
+// 名字表：一个 session 一份（所有镜像绑定同一 rig）。
+pub struct Vocabulary {
+    pub muscles_f: Vec<Box<str>>,
+    pub muscles_i: Vec<Box<str>>,
+    pub sensors_f: Vec<Box<str>>,
+    pub sensors_i: Vec<Box<str>>,
 }
 
 pub enum Operation {
@@ -285,10 +302,16 @@ pub struct Batch { pub decisions: Vec<Decision>, pub failure: Option<ArbiterErro
 // ArbiterError 携带 Cause { code, message, help }：失败也有稳定码，见 diagnostics.md
 
 pub trait Arbiter {
+    fn open(&mut self, vocabulary: Vocabulary); // 装配时一次；默认空实现
     fn deliver(&mut self, event: InterruptEvent); // 不得阻塞
     fn take(&mut self, now: u64) -> Batch;        // 无裁决时返回空；now 是宿主时钟
 }
 ```
+
+`Sensors` 是 VM 四个传感器数组的 owned 形式，值取的是 `INTR` 执行那一 tick 的采样——也就是
+程序自己读到的同一份。事件里**不带名字**：名字表在装配时通过 `open` 交一次（linked 由
+`Runtime::set_arbiter` 调用，dylib / rpc 走握手），仲裁器把名字解析成下标一次，之后按位置读。
+一个会话只有一个 rig，装载后词汇表不再变化，逐事件重复它只是白白复制。
 
 `Params` 是 `name → 原始文本` 的映射，宿主的 `--var` 填的是同一个类型（`cyberspine_arbiter::Params`，
 按键排序，所以同一组绑定总编码成同一串字节——裁决日志是重放输入）。`Load` 的绑定只对这一份
@@ -346,7 +369,11 @@ pub trait Arbiter {
 
 一次交换是一帧 `Tick { seq, now, events }` 换一帧 `Rulings { decisions, failure }`（`failure` 是
 `{ code, message, help }`）；握手是
-`Hello` / `Welcome { version, build_id }`；`version` 当前是 3（3 给 `Operation::Load` 加了 `params`），payload 用 `ticket` / `operations` / `completion`。`seq` 让 ABI 难逃的"缓冲不够、重发一次"变成幂等：
+`Hello { version, client, vocabulary }` / `Welcome { version, build_id }`；`version` 当前是 4
+（3 给 `Operation::Load` 加了 `params`；4 给事件加了 `sensors`、给握手加了 `vocabulary`），
+payload 用 `ticket` / `operations` / `completion`。握手的两条规则：**`Tick` 必须晚于 `Hello`**
+（仲裁器在 `open` 之前不知道数值叫什么）；**后续 `Hello` 的词汇表必须与首次相同**——一个
+仲裁器只服务一个 body，与 ticket 空间从 0 开始的假设一致。`seq` 让 ABI 难逃的"缓冲不够、重发一次"变成幂等：
 服务端缓存上一轮的回复，重发同一个 `seq` 不再投递事件。**去重游标属于连接**——宿主的 `seq`
 每连一次从 0 开始，服务端为每个连接维护自己的游标，所以重连后的第一个 `seq` 是请求，不是
 上一轮的重发。`source` / `note` / 动作引用、以及 `Load` 的每个参数名和值各有 `MAX_TEXT_LEN`（4 KiB）上限，
@@ -494,6 +521,8 @@ cyinevm -i interrupt.csp --replay run.jsonl --trace
 | 方向写进镜像的 `.var_i` 初值 | 方向是 `Load` 的 `params`：一份镜像、按装载参数分叉，宿主不必预先知道名字 |
 | 每个 dylib 调用只执行一次 | ABI 在缓冲不够时会重发同一请求；加 `seq` 缓存，让重发幂等 |
 | 重放只记终局裁决 | 一轮 `Unfinished` 也可能带 `operations`；按轮记录、按 tick 释放 |
+| 事件里带名字表 | 名字在装载后不变；改为 `open` 交一次，事件只带值 |
+| 仲裁器按位置读、拿不到名字 | dylib / rpc 没有链路拿 rig；改为握手携带 `vocabulary` |
 
 ---
 

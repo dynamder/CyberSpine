@@ -42,6 +42,10 @@ pub struct Options {
     pub replay: Option<PathBuf>,
     /// Record every applied ruling here.
     pub decisions: Option<PathBuf>,
+    /// Write the run tape here.
+    pub record: Option<PathBuf>,
+    /// Replay a run from this tape.
+    pub replay_run: Option<PathBuf>,
     /// Host-supplied input values (`--var`).
     pub params: Params,
 }

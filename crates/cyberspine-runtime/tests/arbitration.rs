@@ -1,6 +1,8 @@
 //! The ticket contract around `Runtime`: stop, resume, replace and fallback.
 
+use std::cell::RefCell;
 use std::collections::VecDeque;
+use std::rc::Rc;
 
 use cyberspine_arbiter::{
     Arbiter, Batch, Completion, Decision, InstanceId, InterruptEvent, Notice, NoticeSource,
@@ -14,7 +16,9 @@ use cyberspine_runtime::{
     ActionError, ActionResolver, ArbiterSlot, DummyBackend, LoadError, Permissive, Report, Runtime,
     RuntimeConfig, Strict,
 };
-use cyberspine_testkit::{action, fmovi, halt, intr, jump, name, reg, rig, verified, yield_};
+use cyberspine_testkit::{
+    action, fmovi, halt, intr, jump, name, reg, rig, rig_with, verified, yield_,
+};
 
 #[derive(Clone)]
 enum Step {
@@ -88,6 +92,18 @@ struct Silent;
 
 impl Arbiter for Silent {
     fn deliver(&mut self, _event: InterruptEvent) {}
+
+    fn take(&mut self, _now: u64) -> Batch {
+        Batch::default()
+    }
+}
+
+struct Capture(Rc<RefCell<Vec<InterruptEvent>>>);
+
+impl Arbiter for Capture {
+    fn deliver(&mut self, event: InterruptEvent) {
+        self.0.borrow_mut().push(event);
+    }
 
     fn take(&mut self, _now: u64) -> Batch {
         Batch::default()
@@ -374,4 +390,32 @@ fn a_load_without_a_binding_still_uses_the_host_values() {
         runtime.instance(loaded.id).expect("still alive").vars_i(),
         [2]
     );
+}
+
+#[test]
+fn an_interrupt_event_carries_the_reading_of_its_own_tick() {
+    let rig = rig_with(&["m0"], &["x"], &[]);
+    let mut image = action(vec![yield_(), yield_(), yield_(), intr(0)], &rig);
+    image.push_reason("stuck");
+    let (mut runtime, _) = start(&rig, verified(image), RuntimeConfig::default());
+
+    let captured = Rc::new(RefCell::new(Vec::new()));
+    runtime.set_arbiter(ArbiterSlot::new(Capture(Rc::clone(&captured))));
+
+    for tick in 0..4 {
+        runtime
+            .body_mut()
+            .set_sensor_f(0, f32::from(u8::try_from(tick).expect("four ticks fit")));
+        runtime.tick().expect("the body cannot fail");
+    }
+
+    let events = captured.borrow();
+    assert_eq!(events.len(), 1, "one interrupt fired");
+    assert_eq!(events[0].tick, 3, "on the fourth tick");
+    assert_eq!(
+        events[0].sensors.f,
+        vec![3.0],
+        "the event carries the reading of the tick it fired on, not a later one"
+    );
+    assert_eq!(events[0].sensors.muscles_f, vec![0.0]);
 }

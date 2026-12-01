@@ -18,7 +18,7 @@ use cyberspine_frame as frame;
 pub use cyberspine_frame::{FrameError, HEADER_LEN, MAX_FRAME_LEN};
 use serde::{Deserialize, Serialize};
 
-use crate::{Decision, InterruptEvent};
+use crate::{Decision, InterruptEvent, Vocabulary};
 
 /// The first four bytes of every arbiter frame.
 pub const MAGIC: [u8; 4] = *b"CSPA";
@@ -27,7 +27,11 @@ pub const MAGIC: [u8; 4] = *b"CSPA";
 ///
 /// 3 added the per-load `params` of `Operation::Load`: an arbiter and a host
 /// only agree on a ruling when both spell every operation the same way.
-pub const VERSION: u16 = 3;
+///
+/// 4 added the body's vocabulary to `Hello` and `Sensors` to `InterruptEvent`:
+/// events carry values in the body's slot order, so an arbiter that reads them
+/// needs the names once, before the first event.
+pub const VERSION: u16 = 4;
 
 /// The largest a single `source`, `note` or action reference may be.
 ///
@@ -67,6 +71,9 @@ impl TryFrom<u8> for Kind {
 pub struct Hello {
     pub version: u16,
     pub client: String,
+    /// The body every event of this session belongs to. A second hello with a
+    /// different vocabulary is refused: one arbiter serves one body.
+    pub vocabulary: Vocabulary,
 }
 
 /// What the arbiter says about itself. Opaque to the host; worth recording next
@@ -82,7 +89,7 @@ pub struct Welcome {
 /// `seq` makes the exchange replayable: a transport that has to retry with a
 /// larger buffer re-sends the same `seq`, and the arbiter answers from its cache
 /// instead of delivering the events a second time.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Tick {
     pub seq: u64,
     pub now: u64,
