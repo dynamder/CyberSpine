@@ -27,7 +27,8 @@
 
 ## 2. 文档格式
 
-一个文件、一份 JSON 文档。顶层是整场运行不变的静态事实，`records` 是两条流。
+一个文件、一份 JSON 文档。顶层是整场运行不变的静态事实，下面两条流各占一个数组。
+元素类型本身说明它属于哪条流，所以元素不带 `kind`。
 
 ```json
 {
@@ -41,11 +42,12 @@
     "sensors_i": ["bumps"]
   },
   "vars": {"target": "sword"},
-  "records": [
-    {"kind": "tick", "tick": 0,
-     "sensors": {"f": [4.0, 11.0], "i": [4], "muscles_f": [0.5], "muscles_i": []}},
-
-    {"kind": "ruling", "ticket": 1, "tick": 8,
+  "sensors": [
+    {"f": [4.0, 11.0], "i": [4], "muscles_f": [0.5], "muscles_i": []},
+    {"f": [4.25, 10.5], "i": [4], "muscles_f": [0.5], "muscles_i": []}
+  ],
+  "rulings": [
+    {"ticket": 1, "tick": 2,
      "operations": [{"load": {"action": "maze.csa", "params": {"turn": "1"}}}],
      "completion": "unfinished"}
   ]
@@ -59,18 +61,15 @@
 | `rig` | 镜像的 rig 指纹，64 位十六进制；重放镜像必须相同 |
 | `vocabulary` | body 的名字表，四个数组的顺序就是 `sensors` 四个数组的槽位顺序 |
 | `vars` | 宿主 `--var` 的绑定；重放用它们装载镜像 |
-| `records` | 两条流，顺序有意义 |
+| `sensors` | 两条流之一：每 tick 一项，第 `i` 项就是 tick `i` |
+| `rulings` | 两条流之二：按宿主应用的顺序 |
 
-记录只有两种，每一条都带 `kind`：
+- `sensors[i]` 正好是 VM 在 tick `i` 交给程序的那四个数组（`SensorsView` 的 owned 形式）。
+- `rulings` 的元素与 `--decisions` 写出的行同形，只是不带 `kind`——数组名就是 kind。
+  一条裁决记录 `ticket`、被应用的 `tick`、`operations`、`completion`。
 
-- `tick`：`tick` 从 0 起连续，`sensors` 正好是 VM 在这一 tick 交给程序的那四个数组
-  （`SensorsView` 的 owned 形式）。
-- `ruling`：一次被应用的裁决——`ticket`、被应用的 `tick`、`operations`、`completion`。
-  与 `--decisions` 写出的行完全同形。
-
-一个 tick 的记录按因果顺序写：`tick` 在先，这一 tick 产生的 `ruling` 在后。浮点有限时是 JSON
-数字，非有限时是 `"NaN"` / `"inf"` / `"-inf"`（与 `--trace` 的拼写一致；payload 不属于契约，
-[`isa.md`](isa.md) G9）。
+浮点有限时是 JSON 数字，非有限时是 `"NaN"` / `"inf"` / `"-inf"`（与 `--trace` 的拼写一致；
+payload 不属于契约，[`isa.md`](isa.md) G9）。
 
 ---
 
@@ -78,11 +77,10 @@
 
 `--record <PATH>`：
 
-- 文件在第一个镜像被接纳之前打开，头部随即写出；之后每个 tick 追加记录，`Runtime::finish`
-  写出收尾的 `]}` 并 flush。写入失败是环境失败（`rt.record`，退出 5），运行本身的结局仍然报告。
-- 录制是纯观察：复用已经采好的快照与已经合并的命令，不额外 `sample`，不改变任何 tick 的内容。
-  实时节奏下的磁盘延迟体现为既有的 `overruns`。
-- `--ticks 0` 也产出完整文档（只有头部，`records` 为空）。
+- 记录在内存里累积，`Runtime::finish` 时写一次：它是给一次调试会话用的，不是整天运行的日志。
+  写入失败是环境失败（`rt.tape`，退出 5），运行本身的结局仍然报告。
+- 录制是纯观察：复用已经采好的快照，不额外 `sample`，不改变任何 tick 的内容。
+- `--ticks 0` 也产出完整文档（只有头部，两条流为空）。
 - 输出路径的约束与 `--decisions` 相同：与任一输入相同即拒绝（`rt.output-overwrite`），
   两个输出指向同一文件也拒绝（`rt.output-conflict`）。两者都是退出 3。
 
@@ -91,13 +89,13 @@
 `--replay-run <PATH>`：
 
 1. 读整份文档，校验 `schema` 与形状；读不出或不认识是 `rt.tape`（退出 5）。
-2. 用 `vocabulary` 造一个 mock body：`shape()` 来自四张名字表，`sample()` 依次交回 `tick`
-   记录的读数，`commit()` / `step()` 空转。它不驱动任何真实后端。
-3. 镜像由 `-i` 给出，逐项校验：`rig` 不等 → `rt.replay-rig`（3）；`hz` 不等 → `rt.replay-hz`（3）；
+2. 用 `vocabulary` 造一个 mock body：`shape()` 来自四张名字表，`sample()` 依次交回 `sensors`
+   的读数，`commit()` / `step()` 空转。它不驱动任何真实后端。
+3. 镜像由 `-i` 给出，逐项校验：`rig` 或 `hz` 不等 → `rt.replay`（3）；
    镜像与词汇表的 shape 不等 → 既有的 `rt.shape-mismatch`（3）。
 4. 裁决直接从 `ruling` 记录回放（`Replay` 仲裁器），不需要外部仲裁器；`Load` 仍由宿主的
    `--actions` 解析——纸带不存动作字节，重放必须给同一批动作。
-5. 长度 = `tick` 记录数；跑完即止。mock body 在纸带用尽后仍被要求读数时，报
+5. 长度 = `sensors` 的条数；跑完即止。mock body 在纸带用尽后仍被要求读数时，报
    `rt.replay-exhausted`（退出 5）——这只会在纸带损坏或 VM 不再是纯函数时发生。
    重放的结局由重放循环归纳（跑满纸带是 `budget`），不含录制时宿主的停止原因
    （`--until-halt`、Ctrl-C）；它只影响 `--report` 的 `outcome` 标签，不影响轨迹。
@@ -126,5 +124,5 @@
 - **副作用重放**：不重新驱动真实后端。
 - **画面帧**：不属于纸带。它既不参与 VM 的输入，也不是重放所需。
 - **镜像字节**：纸带不存动作内容，也不存它们的哈希；"精确匹配"是重放的前提，不是纸带能证明的性质。
-- **内存**：读取端把整份文档读进内存。它是为一次调试会话准备的（几分钟、几十兆），
-  不是给整天的运行归档用的；需要时可以改为流式读取，格式不必变。
+- **内存**：整份文档在写和读时都在内存里。它是为一次调试会话准备的（几分钟、几十兆），
+  不是给整天的运行归档用的；需要时可以改为流式，格式不必变。

@@ -93,111 +93,43 @@ pub struct Vocabulary {
     pub sensors_i: Vec<Box<str>>,
 }
 
-/// JSON has no NaN or infinities. A float crosses as a number when it is finite
-/// and as `"NaN"` / `"inf"` / `"-inf"` otherwise, which is also how `--trace`
-/// spells them. MessagePack takes the same road: the spelling round-trips, and
-/// the payload of a NaN was never part of the contract (`docs/isa.md` §G9).
+/// JSON has no NaN or infinities, so a non-finite float crosses as its `Display`
+/// spelling (`"NaN"`, `"inf"`, `"-inf"`), which `f32::from_str` reads back. The
+/// payload of a NaN was never part of the contract (`docs/isa.md` §G9).
 mod floats {
-    use core::fmt;
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-    use serde::de::{self, Deserializer, SeqAccess, Visitor};
-    use serde::ser::{SerializeSeq, Serializer};
+    #[derive(Serialize, Deserialize)]
+    #[serde(untagged)]
+    enum Open {
+        Number(f32),
+        Text(String),
+    }
 
     pub fn serialize<S: Serializer>(values: &[f32], serializer: S) -> Result<S::Ok, S::Error> {
-        let mut seq = serializer.serialize_seq(Some(values.len()))?;
-        for value in values {
-            seq.serialize_element(&Float(*value))?;
-        }
-        seq.end()
+        let open: Vec<Open> = values.iter().copied().map(open).collect();
+        open.serialize(serializer)
     }
 
     pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<f32>, D::Error> {
-        struct Floats;
-
-        impl<'de> Visitor<'de> for Floats {
-            type Value = Vec<f32>;
-
-            fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
-                formatter.write_str("a sequence of numbers and float spellings")
-            }
-
-            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
-                let mut values = Vec::with_capacity(seq.size_hint().unwrap_or(0));
-                while let Some(Float(value)) = seq.next_element()? {
-                    values.push(value);
-                }
-                Ok(values)
-            }
-        }
-
-        deserializer.deserialize_seq(Floats)
+        Ok(Vec::<Open>::deserialize(deserializer)?
+            .into_iter()
+            .map(close)
+            .collect())
     }
 
-    struct Float(f32);
-
-    impl serde::Serialize for Float {
-        fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-            if self.0.is_finite() {
-                serializer.serialize_f32(self.0)
-            } else {
-                serializer.serialize_str(spell(self.0))
-            }
-        }
-    }
-
-    impl<'de> serde::Deserialize<'de> for Float {
-        fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-            struct One;
-
-            impl<'de> Visitor<'de> for One {
-                type Value = Float;
-
-                fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
-                    formatter.write_str("a number, \"NaN\", \"inf\" or \"-inf\"")
-                }
-
-                fn visit_f64<E: de::Error>(self, value: f64) -> Result<Self::Value, E> {
-                    Ok(Float(value as f32))
-                }
-
-                fn visit_i64<E: de::Error>(self, value: i64) -> Result<Self::Value, E> {
-                    Ok(Float(value as f32))
-                }
-
-                fn visit_u64<E: de::Error>(self, value: u64) -> Result<Self::Value, E> {
-                    Ok(Float(value as f32))
-                }
-
-                fn visit_str<E: de::Error>(self, value: &str) -> Result<Self::Value, E> {
-                    parse(value).map(Float).ok_or_else(|| {
-                        E::invalid_value(
-                            de::Unexpected::Str(value),
-                            &"\"NaN\", \"inf\" or \"-inf\"",
-                        )
-                    })
-                }
-            }
-
-            deserializer.deserialize_any(One)
-        }
-    }
-
-    fn spell(value: f32) -> &'static str {
-        if value.is_nan() {
-            "NaN"
-        } else if value.is_sign_positive() {
-            "inf"
+    fn open(value: f32) -> Open {
+        if value.is_finite() {
+            Open::Number(value)
         } else {
-            "-inf"
+            Open::Text(value.to_string())
         }
     }
 
-    fn parse(text: &str) -> Option<f32> {
-        match text {
-            "NaN" => Some(f32::NAN),
-            "inf" => Some(f32::INFINITY),
-            "-inf" => Some(f32::NEG_INFINITY),
-            _ => None,
+    fn close(value: Open) -> f32 {
+        match value {
+            Open::Number(number) => number,
+            Open::Text(text) => text.parse().unwrap_or(f32::NAN),
         }
     }
 }

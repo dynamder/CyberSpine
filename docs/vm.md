@@ -69,7 +69,7 @@ cyinevm -i <IMAGE> [-i <IMAGE> ...] [-b <SPEC>] [--on-interrupt stop|continue]
 |---|---|
 | `0` | `--ticks`/`--until-halt` 正常结束、Ctrl-C、trace 管道关闭；中断本身不是错误 |
 | `2` | 命令行用法错误（clap 的约定） |
-| `3` | 输入被拒绝：格式、rig/shape/hz 与本次运行不符、镜像超过加载上限、输出路径与输入相同、纸带与镜像不符（`rt.replay-rig` / `rt.replay-hz`） |
+| `3` | 输入被拒绝：格式、rig/shape/hz 与本次运行不符、镜像超过加载上限、输出路径与输入相同、纸带与镜像不符（`rt.replay`） |
 | `4` | 运行异常结束：实例 fault |
 | `5` | 环境失败：镜像读不出、后端、仲裁器、trace/裁决日志与纸带、信号处理器、诊断写不进 stderr |
 
@@ -208,17 +208,17 @@ tick	brow_l	brow_r
 ## 6. 纸带与回放
 
 `--record <PATH>` 把一次运行写成一份 JSON 文档：顶层是静态事实（schema、hz、rig 指纹、词汇表、
-`--var`），`records` 里只有两样东西——每 tick 的 sensor 快照和每一条被应用的裁决。
+`--var`），`sensors` 与 `rulings` 两个数组里只有两样东西——每 tick 的 sensor 快照和每一条
+被应用的裁决。
 
 `--replay-run <PATH>` 用这份纸带驱动一个不接后端的 mock body：`sample` 交回录制的读数，
-`commit` / `step` 空转，裁决直接从 `records` 里回放。命令、中断、fault 与结局都是纯 VM 的
+`commit` / `step` 空转，裁决直接从 `rulings` 里回放。命令、中断、fault 与结局都是纯 VM 的
 输出，重放时重新产生，所以 `--trace` / `--json` / `--report` 都照常可用，且 `--trace` 与录制
 时逐字节相同。
 
 纸带只支持**镜像精确匹配**的重放：
 
-- 录制里的 `rig` 必须等于 `-i` 镜像的指纹，否则 `rt.replay-rig`（退出 3）；
-- `hz` 必须相同，否则 `rt.replay-hz`（退出 3）；
+- 录制里的 `rig` 与 `hz` 必须与 `-i` 镜像相同，否则 `rt.replay`（退出 3）；
 - shape 由词汇表和镜像的装载检查兜住（`rt.shape-mismatch`）。
 
 另外两条拒绝：纸带读不出或 schema 不认识（`rt.tape`，退出 5）；`--replay-run` 与

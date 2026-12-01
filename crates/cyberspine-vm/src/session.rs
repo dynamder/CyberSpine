@@ -69,7 +69,7 @@ pub(crate) fn run_session<B: Backend, P: RigPolicy>(
             let run = result.err().map(Box::new);
             let error = match error {
                 RuntimeError::Decisions(source) => Error::Decisions { source, run },
-                RuntimeError::Record(source) => Error::Record { source, run },
+                RuntimeError::Record(source) => Error::Tape(source),
                 RuntimeError::Backend(source) => Error::Backend(source),
             };
             (report, Some(error))

@@ -258,7 +258,6 @@ impl<B: Backend, P: RigPolicy> Runtime<B, P> {
         self.body.sample(&mut self.snapshot.snapshot())?;
 
         let parked = self.scheduler.resume(&self.snapshot.view());
-        let tick = self.scheduler.now();
         let sensors =
             (self.record.is_some() || !parked.is_empty()).then(|| self.snapshot.sensors());
 
@@ -282,13 +281,10 @@ impl<B: Backend, P: RigPolicy> Runtime<B, P> {
         let mut reports = poll.reports;
         self.apply(poll.effects, &mut reports);
 
-        if let Some(tape) = self.record.as_mut() {
-            let sensors = sensors
-                .as_ref()
-                .expect("recording a tick implies a snapshot");
-            tape.tick(tick, sensors)?;
+        if let (Some(tape), Some(sensors)) = (self.record.as_mut(), sensors.as_ref()) {
+            tape.tick(sensors);
             for record in &poll.decisions {
-                tape.ruling(record)?;
+                tape.ruling(record);
             }
         }
         self.records.write_decisions(poll.decisions)?;

@@ -125,7 +125,7 @@ pub(crate) fn open_run<B: Backend, P: RigPolicy>(
     let config = RuntimeConfig {
         resolver: open_actions(options)?,
         decisions: open_decisions(options)?,
-        record: open_tape(options, &image)?,
+        record: open_tape(options, &image),
         fallback: fallback(options.on_interrupt),
         params: options.params.clone(),
     };
@@ -199,16 +199,13 @@ pub(crate) fn replay_config(options: &Options, params: Params) -> Result<Runtime
     })
 }
 
-fn open_tape(options: &Options, image: &VerifiedImage) -> Result<Option<Tape>, Error> {
-    let Some(path) = &options.record else {
-        return Ok(None);
-    };
-    let vocabulary = vocabulary(image);
-    Ok(Some(Tape::create(
+fn open_tape(options: &Options, image: &VerifiedImage) -> Option<Tape> {
+    let path = options.record.as_deref()?;
+    Some(Tape::new(
         path,
         image.header().hz.get(),
         image.header().rig,
-        &vocabulary,
+        &vocabulary(image),
         &options.params,
-    )?))
+    ))
 }

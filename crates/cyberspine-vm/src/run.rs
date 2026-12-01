@@ -5,7 +5,7 @@ use cyberspine_diag::{Code, Diagnostic, Diagnostics};
 use cyberspine_run_report::RunReport;
 use cyberspine_runtime::io::read_image;
 use cyberspine_runtime::{
-    ArbiterSlot, Backend, Recording, Replay, ReplayBody, Report, Runtime, ShapeOnly, Strict,
+    ArbiterSlot, Backend, Replay, ReplayBody, Report, Runtime, ShapeOnly, Strict, Tape,
 };
 
 use crate::error::Error;
@@ -71,30 +71,32 @@ fn open_replay(
         .replay_run
         .as_deref()
         .expect("the replay path names a tape");
-    let recording = Recording::open(path).map_err(Error::Tape)?;
+    let tape = Tape::open(path).map_err(Error::Tape)?;
 
     let (first, rest) = paths.split_first().ok_or(Error::NoImage)?;
     let image = read_image(first).map_err(|source| Error::Image {
         path: first.clone(),
         source,
     })?;
-    if image.header().rig != recording.rig() {
-        return Err(Error::ReplayRig {
-            recorded: recording.rig(),
-            image: image.header().rig,
+    if tape.rig() != image.header().rig.to_string() {
+        return Err(Error::ReplayMismatch {
+            what: "rig",
+            recorded: tape.rig().to_owned(),
+            image: image.header().rig.to_string(),
         });
     }
-    if image.header().hz.get() != recording.hz() {
-        return Err(Error::ReplayHz {
-            recorded: recording.hz(),
-            image: image.header().hz.get(),
+    if tape.hz() != image.header().hz.get() {
+        return Err(Error::ReplayMismatch {
+            what: "clock",
+            recorded: format!("{} Hz", tape.hz()),
+            image: format!("{} Hz", image.header().hz.get()),
         });
     }
 
-    let ticks = recording.ticks();
-    let vars = recording.vars().clone();
-    let (readings, rulings, vocabulary) = recording.into_parts();
-    let body = ReplayBody::new(path, &vocabulary, readings).map_err(Error::Tape)?;
+    let ticks = tape.ticks();
+    let vars = tape.vars().clone();
+    let (vocabulary, sensors, rulings) = tape.into_parts();
+    let body = ReplayBody::new(&vocabulary, sensors);
 
     let config = replay_config(options, vars.clone())?;
     let (mut runtime, _) = Runtime::<ReplayBody, ShapeOnly>::start(

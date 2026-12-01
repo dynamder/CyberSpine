@@ -48,6 +48,15 @@ pub struct Log {
     out: BufWriter<File>,
 }
 
+/// A ruling as one line of the log, tagged so a reader can tell the streams
+/// apart when they share a file with other records.
+#[derive(Serialize)]
+struct Tagged<'a> {
+    kind: &'static str,
+    #[serde(flatten)]
+    record: &'a Record,
+}
+
 impl Log {
     pub fn create(path: &Path) -> Result<Self, LogError> {
         let file = File::create(path).map_err(|source| LogError::Io {
@@ -61,8 +70,11 @@ impl Log {
     }
 
     pub fn write(&mut self, record: &Record) -> Result<(), LogError> {
-        let entry = crate::record::Entry::ruling(record);
-        serde_json::to_writer(&mut self.out, &entry).map_err(|source| LogError::Encode {
+        let line = Tagged {
+            kind: "ruling",
+            record,
+        };
+        serde_json::to_writer(&mut self.out, &line).map_err(|source| LogError::Encode {
             path: self.path.clone(),
             source,
         })?;

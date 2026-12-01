@@ -32,7 +32,7 @@ pub use decisions::{Log, LogError, Record, Replay, ReplayReport};
 pub use dummy::{Call, DummyBackend};
 pub use notice::into_diagnostic;
 pub use params::{Params, ParamsError, collect as collect_params, parse as parse_param};
-pub use record::{EXHAUSTED, Recording, ReplayBody, Tape, TapeError, TickRecord};
+pub use record::{EXHAUSTED, ReplayBody, Tape, TapeError};
 pub use records::{DecisionRecord, LoadLedger, Loaded, Records};
 pub use report::{Report, RoundTrace};
 pub use runtime::{

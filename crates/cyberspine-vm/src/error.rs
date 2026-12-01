@@ -4,7 +4,6 @@ use std::io;
 use std::path::PathBuf;
 
 use cyberspine_arbiter::ArbiterError;
-use cyberspine_core::rig::Fingerprint;
 use cyberspine_diag::{Anchor, Code, Diagnostic, exit};
 use cyberspine_run_report::Outcome;
 use cyberspine_runtime::io::LoadFileError;
@@ -55,23 +54,15 @@ pub enum Error {
     OutputOverwrite { output: PathBuf, input: PathBuf },
     #[error("`{first}` and `{second}` are the same file; each output needs its own path")]
     OutputConflict { first: PathBuf, second: PathBuf },
-    /// The tape could not be written, on top of whatever the run did.
-    #[error("{source}")]
-    Record {
-        #[source]
-        source: TapeError,
-        run: Option<Box<Error>>,
-    },
-    /// The tape could not be read.
+    /// The tape could not be written or read.
     #[error(transparent)]
     Tape(TapeError),
-    #[error("the recording was made against rig {recorded}, this image declares {image}")]
-    ReplayRig {
-        recorded: Fingerprint,
-        image: Fingerprint,
+    #[error("the recording was made for {what} {recorded}, this run has {image}")]
+    ReplayMismatch {
+        what: &'static str,
+        recorded: String,
+        image: String,
     },
-    #[error("the recording runs at {recorded} Hz, this image declares {image} Hz")]
-    ReplayHz { recorded: u32, image: u32 },
 }
 
 // Exit classes: the input was rejected (3), the run ended abnormally (4), or the
@@ -85,7 +76,7 @@ impl From<LogError> for Error {
 
 impl From<TapeError> for Error {
     fn from(source: TapeError) -> Self {
-        Self::Record { source, run: None }
+        Self::Tape(source)
     }
 }
 
@@ -94,7 +85,7 @@ impl From<RuntimeError> for Error {
         match source {
             RuntimeError::Backend(error) => Self::Backend(error),
             RuntimeError::Decisions(error) => Self::from(error),
-            RuntimeError::Record(error) => Self::from(error),
+            RuntimeError::Record(error) => Self::Tape(error),
         }
     }
 }
@@ -109,10 +100,8 @@ const RT_ACTIONS: Code = Code::new("rt.actions");
 const RT_DECISIONS: Code = Code::new("rt.decisions");
 const RT_OUTPUT_OVERWRITE: Code = Code::new("rt.output-overwrite");
 const RT_OUTPUT_CONFLICT: Code = Code::new("rt.output-conflict");
-const RT_RECORD: Code = Code::new("rt.record");
 const RT_TAPE: Code = Code::new("rt.tape");
-const RT_REPLAY_RIG: Code = Code::new("rt.replay-rig");
-const RT_REPLAY_HZ: Code = Code::new("rt.replay-hz");
+const RT_REPLAY: Code = Code::new("rt.replay");
 
 impl Error {
     /// How the CLI should exit for this failure.
@@ -122,8 +111,7 @@ impl Error {
             | Self::Load { .. }
             | Self::OutputOverwrite { .. }
             | Self::OutputConflict { .. }
-            | Self::ReplayRig { .. }
-            | Self::ReplayHz { .. } => exit::REJECTED,
+            | Self::ReplayMismatch { .. } => exit::REJECTED,
             Self::Image { source, .. } => match source {
                 LoadFileError::Io { .. } => exit::ENVIRONMENT,
                 LoadFileError::FileTooLarge { .. } | LoadFileError::Image(_) => exit::REJECTED,
@@ -184,14 +172,6 @@ impl Error {
                 items.push(Diagnostic::error(RT_DECISIONS, source.to_string()));
                 items
             }
-            Self::Record { source, run } => {
-                let mut items = run
-                    .as_ref()
-                    .map(|run| run.diagnostics())
-                    .unwrap_or_default();
-                items.push(Diagnostic::error(RT_RECORD, source.to_string()));
-                items
-            }
             Self::Tape(source) => vec![Diagnostic::error(RT_TAPE, source.to_string())],
             Self::OutputConflict { first, second } => vec![
                 Diagnostic::error(
@@ -204,23 +184,16 @@ impl Error {
                 )
                 .with_help("choose a distinct path for each output"),
             ],
-            Self::ReplayRig { recorded, image } => vec![
+            Self::ReplayMismatch {
+                what,
+                recorded,
+                image,
+            } => vec![
                 Diagnostic::error(
-                    RT_REPLAY_RIG,
-                    format!(
-                        "the recording was made against rig {recorded}, this image declares {image}"
-                    ),
+                    RT_REPLAY,
+                    format!("the recording was made for {what} {recorded}, this run has {image}"),
                 )
-                .with_help("replay an image assembled for the same body"),
-            ],
-            Self::ReplayHz { recorded, image } => vec![
-                Diagnostic::error(
-                    RT_REPLAY_HZ,
-                    format!("the recording runs at {recorded} Hz, this image declares {image} Hz"),
-                )
-                .with_help(
-                    "the clock is part of the recording; use the image it was recorded with",
-                ),
+                .with_help("replay the image the run was recorded with"),
             ],
             Self::OutputOverwrite { output, input } => vec![
                 Diagnostic::error(

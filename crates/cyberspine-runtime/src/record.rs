@@ -1,37 +1,32 @@
-//! The run tape: the two streams an exact replay needs, and the body that feeds
-//! them back.
+//! The run tape: the sensor reading of every tick and every applied ruling.
 //!
-//! A recording is one JSON document. Its header is the run's static facts — the
-//! clock, the rig's fingerprint, the body's vocabulary and the host's inputs —
-//! and its `records` array is the two streams the VM cannot derive: the sensor
-//! reading of every tick and every applied ruling. Commands, interrupts, faults
-//! and the outcome are all outputs of a pure VM, so replaying the tape produces
-//! them again instead of storing them.
-//!
-//! The format, and why it is this small, is `docs/record.md`.
+//! Those two streams are the only inputs an exact replay cannot derive; commands,
+//! interrupts, faults and the outcome are outputs of a pure VM. A recording is
+//! one JSON document (`docs/record.md`), kept in memory and written when the run
+//! ends: it is a debugging artifact for one session, not an all-day log.
 
 use std::fs::File;
-use std::io::{BufWriter, Read, Write};
+use std::io::{BufReader, BufWriter};
 use std::path::{Path, PathBuf};
 
-use cyberspine_arbiter::{Completion, Operation, Sensors, Vocabulary};
+use cyberspine_arbiter::{Sensors, Vocabulary};
 use cyberspine_core::rig::{BoundFingerprint, Fingerprint, Name, Rig};
+use cyberspine_diag::Code;
 use serde::{Deserialize, Serialize};
 
-use cyberspine_core::exec::MuscleCommand;
-
 use crate::backend::{Backend, BackendError, Shape, Snapshot};
-use crate::decisions;
+use crate::decisions::Record as Ruling;
+use crate::dummy::DummyBackend;
 use crate::params::Params;
 use crate::records::DecisionRecord;
 
 /// The tape format this build reads and writes.
 pub const SCHEMA: u32 = 1;
 
-/// The longest fingerprint a tape may spell.
-const FINGERPRINT_TEXT: usize = 64;
+/// The tape ran out before the run did.
+pub const EXHAUSTED: Code = Code::new("rt.replay-exhausted");
 
-/// Why a tape could not be written, read or fed back.
+/// Why a tape could not be written or read.
 #[derive(Debug, thiserror::Error)]
 pub enum TapeError {
     #[error("{path}: {source}")]
@@ -40,18 +35,8 @@ pub enum TapeError {
         #[source]
         source: std::io::Error,
     },
-    #[error("{path}: the record does not encode: {source}")]
-    Encode {
-        path: PathBuf,
-        #[source]
-        source: serde_json::Error,
-    },
     #[error("{path}: {message}")]
-    Decode { path: PathBuf, message: String },
-    #[error("{path}: the tape speaks schema {found}, this build speaks {SCHEMA}")]
-    Schema { path: PathBuf, found: u32 },
-    #[error("{path}: the tape's vocabulary is not a rig: {message}")]
-    Vocabulary { path: PathBuf, message: String },
+    Format { path: PathBuf, message: String },
 }
 
 impl TapeError {
@@ -62,405 +47,206 @@ impl TapeError {
         }
     }
 
-    fn encode(path: &Path, source: serde_json::Error) -> Self {
-        Self::Encode {
-            path: path.to_path_buf(),
-            source,
-        }
-    }
-
-    fn decode(path: &Path, message: impl Into<String>) -> Self {
-        Self::Decode {
+    fn format(path: &Path, message: impl Into<String>) -> Self {
+        Self::Format {
             path: path.to_path_buf(),
             message: message.into(),
         }
     }
 }
 
-/// One record of the two streams.
-#[derive(Debug, Serialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub(crate) enum Entry<'a> {
-    Tick {
-        tick: u64,
-        sensors: &'a Sensors,
-    },
-    Ruling {
-        ticket: u64,
-        tick: u64,
-        operations: &'a [Operation],
-        completion: Completion,
-    },
-}
-
-impl<'a> Entry<'a> {
-    pub(crate) fn ruling(record: &'a decisions::Record) -> Self {
-        Self::Ruling {
-            ticket: record.ticket,
-            tick: record.tick,
-            operations: &record.operations,
-            completion: record.completion,
-        }
-    }
-}
-
-/// A tape being written.
+/// A tape, written or read. One serde type covers both directions, so the two
+/// spellings cannot drift.
+///
+/// The two streams are two arrays, not one tagged array: the element type says
+/// which stream it belongs to, and the reading at index `i` is tick `i`.
+#[derive(Serialize, Deserialize)]
 pub struct Tape {
+    #[serde(skip)]
     path: PathBuf,
-    out: BufWriter<File>,
-    records: usize,
-}
-
-impl Tape {
-    /// Open `path` and write the header.
-    ///
-    /// The document stays open (`"records":[` is written, the closing brackets
-    /// are not) so a run appends its records as it goes; half a document is what
-    /// an interrupted recording is.
-    pub fn create(
-        path: &Path,
-        hz: u32,
-        rig: Fingerprint,
-        vocabulary: &Vocabulary,
-        vars: &Params,
-    ) -> Result<Self, TapeError> {
-        let file = File::create(path).map_err(|source| TapeError::io(path, source))?;
-        let mut out = BufWriter::new(file);
-
-        write!(
-            out,
-            "{{\"schema\":{SCHEMA},\"hz\":{hz},\"rig\":\"{rig}\",\"vocabulary\":"
-        )
-        .map_err(|source| TapeError::io(path, source))?;
-        serde_json::to_writer(&mut out, vocabulary)
-            .map_err(|source| TapeError::encode(path, source))?;
-        out.write_all(b",\"vars\":")
-            .map_err(|source| TapeError::io(path, source))?;
-        serde_json::to_writer(&mut out, vars).map_err(|source| TapeError::encode(path, source))?;
-        out.write_all(b",\"records\":[")
-            .map_err(|source| TapeError::io(path, source))?;
-
-        Ok(Self {
-            path: path.to_path_buf(),
-            out,
-            records: 0,
-        })
-    }
-
-    /// Append one tick's reading.
-    pub fn tick(&mut self, tick: u64, sensors: &Sensors) -> Result<(), TapeError> {
-        self.record(&Entry::Tick { tick, sensors })
-    }
-
-    /// Append one applied ruling.
-    pub fn ruling(&mut self, record: &DecisionRecord) -> Result<(), TapeError> {
-        let entry = Entry::Ruling {
-            ticket: record.ticket.get(),
-            tick: record.tick,
-            operations: &record.operations,
-            completion: record.completion,
-        };
-        self.record(&entry)
-    }
-
-    fn record(&mut self, entry: &Entry<'_>) -> Result<(), TapeError> {
-        if self.records > 0 {
-            self.out
-                .write_all(b",")
-                .map_err(|source| TapeError::io(&self.path, source))?;
-        }
-        serde_json::to_writer(&mut self.out, entry)
-            .map_err(|source| TapeError::encode(&self.path, source))?;
-        self.records += 1;
-        Ok(())
-    }
-
-    /// Close the document and flush it.
-    ///
-    /// A `BufWriter` flushed in `Drop` cannot report a full disk, so the tape is
-    /// closed explicitly, for the same reason the decision log is.
-    pub fn finish(mut self) -> Result<(), TapeError> {
-        self.out
-            .write_all(b"]}")
-            .map_err(|source| TapeError::io(&self.path, source))?;
-        self.out
-            .flush()
-            .map_err(|source| TapeError::io(&self.path, source))?;
-        self.out
-            .into_inner()
-            .map(|_| ())
-            .map_err(|error| TapeError::io(&self.path, error.into_error()))
-    }
-}
-
-/// A tape that has been read.
-#[derive(Debug)]
-pub struct Recording {
-    path: PathBuf,
-    hz: u32,
-    rig: Fingerprint,
-    vocabulary: Vocabulary,
-    vars: Params,
-    ticks: Vec<TickRecord>,
-    rulings: Vec<decisions::Record>,
-}
-
-/// One tick of the sensor stream, read back.
-#[derive(Debug, Clone, PartialEq)]
-pub struct TickRecord {
-    pub tick: u64,
-    pub sensors: Sensors,
-}
-
-#[derive(Deserialize)]
-struct Document {
     schema: u32,
     hz: u32,
     rig: String,
     vocabulary: Vocabulary,
     vars: Params,
-    records: Vec<Stored>,
+    sensors: Vec<Sensors>,
+    rulings: Vec<Ruling>,
 }
 
-#[derive(Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-enum Stored {
-    Tick {
-        tick: u64,
-        sensors: Sensors,
-    },
-    Ruling {
-        ticket: u64,
-        tick: u64,
-        operations: Vec<Operation>,
-        completion: Completion,
-    },
-}
-
-impl Recording {
-    /// Read a tape and check it against this build's schema and shape.
-    pub fn open(path: &Path) -> Result<Self, TapeError> {
-        let mut bytes = Vec::new();
-        File::open(path)
-            .and_then(|mut file| file.read_to_end(&mut bytes))
-            .map_err(|source| TapeError::io(path, source))?;
-        let document: Document = serde_json::from_slice(&bytes)
-            .map_err(|source| TapeError::decode(path, source.to_string()))?;
-
-        if document.schema != SCHEMA {
-            return Err(TapeError::Schema {
-                path: path.to_path_buf(),
-                found: document.schema,
-            });
-        }
-        let rig = parse_fingerprint(&document.rig)
-            .ok_or_else(|| TapeError::decode(path, "the rig is not a fingerprint"))?;
-
-        let mut ticks = Vec::new();
-        let mut rulings = Vec::new();
-        for record in document.records {
-            match record {
-                Stored::Tick { tick, sensors } => {
-                    let expected = ticks.len() as u64;
-                    if tick != expected {
-                        return Err(TapeError::decode(
-                            path,
-                            format!("tick {tick} arrived where tick {expected} was expected"),
-                        ));
-                    }
-                    check_shape(path, &sensors, &document.vocabulary)?;
-                    ticks.push(TickRecord { tick, sensors });
-                }
-                Stored::Ruling {
-                    ticket,
-                    tick,
-                    operations,
-                    completion,
-                } => rulings.push(decisions::Record {
-                    ticket,
-                    tick,
-                    operations,
-                    completion,
-                }),
-            }
-        }
-
-        Ok(Self {
+impl Tape {
+    /// A fresh tape for the run about to start; nothing touches the disk yet.
+    pub fn new(
+        path: &Path,
+        hz: u32,
+        rig: Fingerprint,
+        vocabulary: &Vocabulary,
+        vars: &Params,
+    ) -> Self {
+        Self {
             path: path.to_path_buf(),
-            hz: document.hz,
-            rig,
-            vocabulary: document.vocabulary,
-            vars: document.vars,
-            ticks,
-            rulings,
-        })
+            schema: SCHEMA,
+            hz,
+            rig: rig.to_string(),
+            vocabulary: vocabulary.clone(),
+            vars: vars.clone(),
+            sensors: Vec::new(),
+            rulings: Vec::new(),
+        }
     }
 
-    pub fn path(&self) -> &Path {
-        &self.path
+    pub fn tick(&mut self, sensors: &Sensors) {
+        self.sensors.push(sensors.clone());
     }
 
-    /// The clock the recording ran at.
+    pub fn ruling(&mut self, record: &DecisionRecord) {
+        self.rulings.push(Ruling {
+            ticket: record.ticket.get(),
+            tick: record.tick,
+            operations: record.operations.clone(),
+            completion: record.completion,
+        });
+    }
+
+    /// Write the document. A failed write is reported, unlike a `Drop` flush.
+    pub fn finish(self) -> Result<(), TapeError> {
+        let file = File::create(&self.path).map_err(|source| TapeError::io(&self.path, source))?;
+        serde_json::to_writer(BufWriter::new(file), &self)
+            .map_err(|source| TapeError::format(&self.path, source.to_string()))
+    }
+
+    /// Read a tape and check that its readings fit its vocabulary.
+    pub fn open(path: &Path) -> Result<Self, TapeError> {
+        let file = File::open(path).map_err(|source| TapeError::io(path, source))?;
+        let mut tape: Self = serde_json::from_reader(BufReader::new(file))
+            .map_err(|source| TapeError::format(path, source.to_string()))?;
+        if tape.schema != SCHEMA {
+            return Err(TapeError::format(
+                path,
+                format!(
+                    "the tape speaks schema {}, this build speaks {SCHEMA}",
+                    tape.schema
+                ),
+            ));
+        }
+        tape.check_readings(path)?;
+        tape.path = path.to_path_buf();
+        Ok(tape)
+    }
+
+    fn check_readings(&self, path: &Path) -> Result<(), TapeError> {
+        let vocabulary = &self.vocabulary;
+        let fits = |sensors: &Sensors| {
+            sensors.f.len() == vocabulary.sensors_f.len()
+                && sensors.i.len() == vocabulary.sensors_i.len()
+                && sensors.muscles_f.len() == vocabulary.muscles_f.len()
+                && sensors.muscles_i.len() == vocabulary.muscles_i.len()
+        };
+        if !self.sensors.iter().all(fits) {
+            return Err(TapeError::format(
+                path,
+                "a reading does not match the vocabulary's shape",
+            ));
+        }
+        Ok(())
+    }
+
     pub fn hz(&self) -> u32 {
         self.hz
     }
 
-    /// The body the recording was made against.
-    pub fn rig(&self) -> Fingerprint {
-        self.rig
+    /// The recorded fingerprint, as the hex string the header carries.
+    pub fn rig(&self) -> &str {
+        &self.rig
     }
 
-    pub fn vocabulary(&self) -> &Vocabulary {
-        &self.vocabulary
-    }
-
-    /// The host inputs the recorded run loaded its images with.
     pub fn vars(&self) -> &Params {
         &self.vars
     }
 
-    /// How many ticks the tape covers: the length of the replay.
+    /// How long the replay runs.
     pub fn ticks(&self) -> u64 {
-        self.ticks.len() as u64
+        self.sensors.len() as u64
     }
 
-    pub fn into_parts(self) -> (Vec<TickRecord>, Vec<decisions::Record>, Vocabulary) {
-        (self.ticks, self.rulings, self.vocabulary)
+    /// The two streams and the vocabulary they are written in.
+    pub fn into_parts(self) -> (Vocabulary, Vec<Sensors>, Vec<Ruling>) {
+        (self.vocabulary, self.sensors, self.rulings)
     }
 }
 
-fn check_shape(path: &Path, sensors: &Sensors, vocabulary: &Vocabulary) -> Result<(), TapeError> {
-    let expected = [
-        ("f", sensors.f.len(), vocabulary.sensors_f.len()),
-        ("i", sensors.i.len(), vocabulary.sensors_i.len()),
-        (
-            "muscles_f",
-            sensors.muscles_f.len(),
-            vocabulary.muscles_f.len(),
-        ),
-        (
-            "muscles_i",
-            sensors.muscles_i.len(),
-            vocabulary.muscles_i.len(),
-        ),
-    ];
-    for (table, found, wanted) in expected {
-        if found != wanted {
-            return Err(TapeError::decode(
-                path,
-                format!("a tick records {found} `{table}` values, the vocabulary names {wanted}"),
-            ));
-        }
-    }
-    Ok(())
-}
-
-fn parse_fingerprint(text: &str) -> Option<Fingerprint> {
-    if text.len() != FINGERPRINT_TEXT {
-        return None;
-    }
-    let mut bytes = [0u8; 32];
-    for (index, pair) in text.as_bytes().as_chunks::<2>().0.iter().enumerate() {
-        let high = (pair[0] as char).to_digit(16)?;
-        let low = (pair[1] as char).to_digit(16)?;
-        bytes[index] = u8::try_from(high * 16 + low).ok()?;
-    }
-    Some(Fingerprint(bytes))
-}
-
-/// The body a replay drives: recorded readings in, nothing out.
+/// The body a replay drives: recorded readings in, nothing out. It is the
+/// official dummy with its readings replaced every sample, so shape, identity
+/// and the `sample` contract are not re-implemented here.
 pub struct ReplayBody {
-    vocabulary: Vocabulary,
-    ticks: std::vec::IntoIter<TickRecord>,
-    next: u64,
-    fingerprint: BoundFingerprint,
+    body: DummyBackend,
+    sensors: std::vec::IntoIter<Sensors>,
 }
 
 impl ReplayBody {
-    /// Build the body a recording describes.
-    ///
-    /// The fingerprint cannot be the recorded one — [`BoundFingerprint`] exists
-    /// so an `[u8; 32]` cannot be promoted to a body identity — so the body
-    /// rebuilds a rig from the recorded vocabulary and the replay checks the
-    /// recording's fingerprint against the image separately.
-    pub fn new(
-        path: &Path,
-        vocabulary: &Vocabulary,
-        ticks: Vec<TickRecord>,
-    ) -> Result<Self, TapeError> {
-        let rig = rig_for(path, vocabulary)?;
-        Ok(Self {
-            vocabulary: vocabulary.clone(),
-            ticks: ticks.into_iter(),
-            next: 0,
-            fingerprint: BoundFingerprint::of(&rig),
-        })
+    pub fn new(vocabulary: &Vocabulary, sensors: Vec<Sensors>) -> Self {
+        Self {
+            body: DummyBackend::new(placeholder(vocabulary)),
+            sensors: sensors.into_iter(),
+        }
     }
 }
 
-fn rig_for(path: &Path, vocabulary: &Vocabulary) -> Result<Rig, TapeError> {
+/// A rig with the vocabulary's shape. The recorded names are not needed: the
+/// replay runs under `ShapeOnly`, which ignores the identity a `Rig` would mint.
+fn placeholder(vocabulary: &Vocabulary) -> Rig {
+    let name = |prefix: &str, index: usize| {
+        Name::new(&format!("{prefix}{index}")).expect("a generated name is an identifier")
+    };
     let mut rig = Rig::new("replay", 0);
-    for name in &vocabulary.muscles_f {
-        rig = rig.muscle_f(name_of(path, name)?);
+    for index in 0..vocabulary.muscles_f.len() {
+        rig = rig.muscle_f(name("m", index));
     }
-    for name in &vocabulary.muscles_i {
-        rig = rig.muscle_i(name_of(path, name)?);
+    for index in 0..vocabulary.muscles_i.len() {
+        rig = rig.muscle_i(name("n", index));
     }
-    for name in &vocabulary.sensors_f {
-        rig = rig.sensor_f(name_of(path, name)?);
+    for index in 0..vocabulary.sensors_f.len() {
+        rig = rig.sensor_f(name("sf", index));
     }
-    for name in &vocabulary.sensors_i {
-        rig = rig.sensor_i(name_of(path, name)?);
+    for index in 0..vocabulary.sensors_i.len() {
+        rig = rig.sensor_i(name("si", index));
     }
-    rig.validate().map_err(|error| TapeError::Vocabulary {
-        path: path.to_path_buf(),
-        message: error.to_string(),
-    })?;
-    Ok(rig)
-}
-
-fn name_of(path: &Path, text: &str) -> Result<Name, TapeError> {
-    Name::new(text).map_err(|error| TapeError::Vocabulary {
-        path: path.to_path_buf(),
-        message: error.to_string(),
-    })
+    rig
 }
 
 impl Backend for ReplayBody {
     fn fingerprint(&self) -> BoundFingerprint {
-        self.fingerprint
+        self.body.fingerprint()
     }
 
     fn shape(&self) -> Shape {
-        Shape {
-            muscles_f: self.vocabulary.muscles_f.len(),
-            muscles_i: self.vocabulary.muscles_i.len(),
-            sensors_f: self.vocabulary.sensors_f.len(),
-            sensors_i: self.vocabulary.sensors_i.len(),
-        }
+        self.body.shape()
     }
 
     fn sample(&mut self, out: &mut Snapshot<'_>) -> Result<(), BackendError> {
-        let Some(record) = self.ticks.next() else {
+        let Some(sensors) = self.sensors.next() else {
             return Err(BackendError::caused(
                 EXHAUSTED,
-                format!(
-                    "the tape ended at tick {}; the run asked for one more reading",
-                    self.next
-                ),
+                "the tape ended before the run did",
             ));
         };
-        self.next += 1;
-        out.f.copy_from_slice(&record.sensors.f);
-        out.i.copy_from_slice(&record.sensors.i);
-        out.muscles_f.copy_from_slice(&record.sensors.muscles_f);
-        out.muscles_i.copy_from_slice(&record.sensors.muscles_i);
-        Ok(())
+        for (slot, value) in sensors.f.iter().enumerate() {
+            self.body.set_sensor_f(slot, *value);
+        }
+        for (slot, value) in sensors.i.iter().enumerate() {
+            self.body.set_sensor_i(slot, *value);
+        }
+        for (slot, value) in sensors.muscles_f.iter().enumerate() {
+            self.body.set_muscle(slot, *value);
+        }
+        for (slot, value) in sensors.muscles_i.iter().enumerate() {
+            self.body.set_muscle_i(slot, *value);
+        }
+        self.body.sample(out)
     }
 
     fn commit(
         &mut self,
-        _commands: &[Option<MuscleCommand>],
+        _commands: &[Option<crate::MuscleCommand>],
         _dt: f32,
     ) -> Result<(), BackendError> {
         Ok(())
@@ -470,6 +256,3 @@ impl Backend for ReplayBody {
         Ok(())
     }
 }
-
-/// The tape ran out while the run still wanted readings.
-pub const EXHAUSTED: cyberspine_diag::Code = cyberspine_diag::Code::new("rt.replay-exhausted");
