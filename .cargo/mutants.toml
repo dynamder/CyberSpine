@@ -22,3 +22,8 @@ exclude_globs = [
     "crates/cyberspine-testkit/**",
     "demos/**",
 ]
+
+# The `|` in `pack_version` is equivalent to `^`: the three fields sit in
+# disjoint bit ranges and the asserts keep every field in range, so the two
+# agree on every input the function accepts. No test can kill that mutant.
+exclude_re = ["replace \\| with \\^ in pack_version"]
