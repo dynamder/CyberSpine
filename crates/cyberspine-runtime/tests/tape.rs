@@ -25,7 +25,7 @@ fn sensors(f: f32, i: i32) -> Sensors {
 
 fn write(path: &std::path::Path, sensors: &[Sensors]) {
     let vars = Params::from_iter([("target", "sword")]);
-    let mut tape = Tape::new(path, 60, Fingerprint([7; 32]), &vocabulary(), &vars);
+    let mut tape = Tape::new(path, 60, Fingerprint([7; 32]), &vars);
     for reading in sensors {
         tape.tick(reading);
     }
@@ -50,8 +50,7 @@ fn a_tape_round_trips() {
     assert_eq!(tape.vars().get("target"), Some("sword"));
     assert_eq!(tape.ticks(), 2);
 
-    let (body, readings, rulings) = tape.into_parts();
-    assert_eq!(body, vocabulary());
+    let (readings, rulings) = tape.into_parts();
     assert_eq!(readings, vec![sensors(0.5, 1), sensors(0.75, 2)]);
     assert_eq!(rulings.len(), 1);
     assert_eq!(rulings[0].ticket, 1);
@@ -62,8 +61,6 @@ fn a_tape_round_trips() {
 fn a_non_finite_reading_survives_json() {
     let dir = cyberspine_testkit::scratch_dir("tape-non-finite");
     let path = dir.join("run.jsonl");
-    let mut body = vocabulary();
-    body.sensors_f = vec!["a".into(), "b".into(), "c".into()];
     let reading = Sensors {
         f: vec![f32::NAN, f32::INFINITY, f32::NEG_INFINITY],
         i: vec![0],
@@ -71,15 +68,28 @@ fn a_non_finite_reading_survives_json() {
         muscles_i: Vec::new(),
     };
 
-    let mut tape = Tape::new(&path, 60, Fingerprint([7; 32]), &body, &Params::default());
+    let mut tape = Tape::new(&path, 60, Fingerprint([7; 32]), &Params::default());
     tape.tick(&reading);
     tape.finish().expect("the tape writes");
 
-    let (_, readings, _) = Tape::open(&path).expect("the tape reads").into_parts();
+    let (readings, _) = Tape::open(&path).expect("the tape reads").into_parts();
     let f = &readings[0].f;
     assert!(f[0].is_nan(), "{f:?}");
     assert_eq!(f[1], f32::INFINITY);
     assert_eq!(f[2], f32::NEG_INFINITY);
+}
+
+#[test]
+fn a_reading_of_another_shape_is_refused() {
+    let dir = cyberspine_testkit::scratch_dir("tape-shape");
+    let path = dir.join("run.jsonl");
+    write(&path, &[sensors(0.5, 1)]);
+
+    let tape = Tape::open(&path).expect("the tape reads");
+    let mut narrower = vocabulary();
+    narrower.sensors_f.clear();
+    let error = tape.check(&narrower).expect_err("the reading is wider");
+    assert!(error.to_string().contains("vocabulary"), "{error}");
 }
 
 #[test]

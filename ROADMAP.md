@@ -49,7 +49,7 @@ R1.4 未做。
 
 | 编号 | 交付 | 验收 |
 |---|---|---|
-| R1.1 ✅ | `--record <file>`：一份 JSON 文档（hz / rig / 词汇表 / `--var` + `sensors` 与 `rulings` 两个数组） | 录制不向 body 多发 `sample`，不改变任何 tick 的内容；`--record` 前后 `--trace` 一致 |
+| R1.1 ✅ | `--record <file>`：一份 JSON 文档（hz / rig / `--var` + `sensors` 与 `rulings` 两个数组） | 录制不向 body 多发 `sample`，不改变任何 tick 的内容；`--record` 前后 `--trace` 一致 |
 | R1.2 ✅ | `--replay-run <file>`：不驱动后端的精确重放，镜像必须精确匹配 | 重放 trace 与录制时逐字节相同；`rig`/`hz`/shape 不符各自被拒 |
 | R1.3 ✅ | `InterruptEvent` 携带身体读数（`Sensors`），词汇表在装配时交一次 | 仲裁器按名字取下标读到数值；maze 的 `--headless` 输出逐字不变 |
 | R1.4 | 导演通道：本地 JSON 控制面 `state` / `switch <action>` / `pause` / `param` | 无中断也能换动作；慢路径能主动探查 |

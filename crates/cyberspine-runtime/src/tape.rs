@@ -67,7 +67,6 @@ pub struct Tape {
     schema: u32,
     hz: u32,
     rig: String,
-    vocabulary: Vocabulary,
     vars: Params,
     sensors: Vec<Sensors>,
     rulings: Vec<Ruling>,
@@ -75,19 +74,12 @@ pub struct Tape {
 
 impl Tape {
     /// A fresh tape for the run about to start; nothing touches the disk yet.
-    pub fn new(
-        path: &Path,
-        hz: u32,
-        rig: Fingerprint,
-        vocabulary: &Vocabulary,
-        vars: &Params,
-    ) -> Self {
+    pub fn new(path: &Path, hz: u32, rig: Fingerprint, vars: &Params) -> Self {
         Self {
             path: path.to_path_buf(),
             schema: SCHEMA,
             hz,
             rig: rig.to_string(),
-            vocabulary: vocabulary.clone(),
             vars: vars.clone(),
             sensors: Vec::new(),
             rulings: Vec::new(),
@@ -128,26 +120,27 @@ impl Tape {
                 ),
             ));
         }
-        tape.check_readings(path)?;
         tape.path = path.to_path_buf();
         Ok(tape)
     }
 
-    fn check_readings(&self, path: &Path) -> Result<(), TapeError> {
-        let vocabulary = &self.vocabulary;
+    /// Check that every reading has the shape of the vocabulary the image
+    /// declares. The tape does not carry that vocabulary: the image does, and
+    /// the same fingerprint means the same backend, so the names are the same.
+    pub fn check(&self, vocabulary: &Vocabulary) -> Result<(), TapeError> {
         let fits = |sensors: &Sensors| {
             sensors.f.len() == vocabulary.sensors_f.len()
                 && sensors.i.len() == vocabulary.sensors_i.len()
                 && sensors.muscles_f.len() == vocabulary.muscles_f.len()
                 && sensors.muscles_i.len() == vocabulary.muscles_i.len()
         };
-        if !self.sensors.iter().all(fits) {
-            return Err(TapeError::format(
-                path,
-                "a reading does not match the vocabulary's shape",
-            ));
+        if self.sensors.iter().all(fits) {
+            return Ok(());
         }
-        Ok(())
+        Err(TapeError::format(
+            &self.path,
+            "a reading does not match the image's vocabulary",
+        ))
     }
 
     pub fn hz(&self) -> u32 {
@@ -168,9 +161,9 @@ impl Tape {
         self.sensors.len() as u64
     }
 
-    /// The two streams and the vocabulary they are written in.
-    pub fn into_parts(self) -> (Vocabulary, Vec<Sensors>, Vec<Ruling>) {
-        (self.vocabulary, self.sensors, self.rulings)
+    /// The two streams, ready for the replay body and the ruling arbiter.
+    pub fn into_parts(self) -> (Vec<Sensors>, Vec<Ruling>) {
+        (self.sensors, self.rulings)
     }
 }
 

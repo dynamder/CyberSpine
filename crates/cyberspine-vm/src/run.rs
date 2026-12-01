@@ -5,7 +5,7 @@ use cyberspine_diag::{Code, Diagnostic, Diagnostics};
 use cyberspine_run_report::RunReport;
 use cyberspine_runtime::io::read_image;
 use cyberspine_runtime::{
-    ArbiterSlot, Backend, Replay, ReplayBody, Report, Runtime, ShapeOnly, Strict, Tape,
+    ArbiterSlot, Backend, Replay, ReplayBody, Report, Runtime, ShapeOnly, Strict, Tape, vocabulary,
 };
 
 use crate::error::Error;
@@ -93,9 +93,11 @@ fn open_replay(
         });
     }
 
+    let vocabulary = vocabulary(&image);
+    tape.check(&vocabulary).map_err(Error::Tape)?;
     let ticks = tape.ticks();
     let vars = tape.vars().clone();
-    let (vocabulary, sensors, rulings) = tape.into_parts();
+    let (sensors, rulings) = tape.into_parts();
     let body = ReplayBody::new(&vocabulary, sensors);
 
     let config = replay_config(options, vars.clone())?;

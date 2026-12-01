@@ -207,7 +207,7 @@ tick	brow_l	brow_r
 
 ## 6. 纸带与回放
 
-`--record <PATH>` 把一次运行写成一份 JSON 文档：顶层是静态事实（schema、hz、rig 指纹、词汇表、
+`--record <PATH>` 把一次运行写成一份 JSON 文档：顶层是静态事实（schema、hz、rig 指纹、
 `--var`），`sensors` 与 `rulings` 两个数组里只有两样东西——每 tick 的 sensor 快照和每一条
 被应用的裁决。
 

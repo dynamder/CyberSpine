@@ -156,7 +156,6 @@ fn a_recorded_run_replays_to_the_same_trace() {
         serde_json::from_str(&text).expect("the tape is one document");
     assert_eq!(document["hz"], 1000);
     assert_eq!(document["rig"].as_str().map(str::len), Some(64));
-    assert_eq!(document["vocabulary"]["sensors_f"][0], "smile");
     let sensors = document["sensors"].as_array().expect("sensors is an array");
     assert_eq!(sensors.len(), 4, "one reading per tick: {document}");
     assert_eq!(sensors[0]["f"][0], 0.0);

@@ -35,12 +35,6 @@
   "schema": 1,
   "hz": 60,
   "rig": "9f3a…",
-  "vocabulary": {
-    "muscles_f": ["forward"],
-    "muscles_i": [],
-    "sensors_f": ["x", "y"],
-    "sensors_i": ["bumps"]
-  },
   "vars": {"target": "sword"},
   "sensors": [
     {"f": [4.0, 11.0], "i": [4], "muscles_f": [0.5], "muscles_i": []},
@@ -59,12 +53,13 @@
 | `schema` | 格式版本，当前 `1`。不认识的值按 `rt.tape` 拒绝 |
 | `hz` | 这次运行的点钟；重放镜像必须相同 |
 | `rig` | 镜像的 rig 指纹，64 位十六进制；重放镜像必须相同 |
-| `vocabulary` | body 的名字表，四个数组的顺序就是 `sensors` 四个数组的槽位顺序 |
 | `vars` | 宿主 `--var` 的绑定；重放用它们装载镜像 |
 | `sensors` | 两条流之一：每 tick 一项，第 `i` 项就是 tick `i` |
 | `rulings` | 两条流之二：按宿主应用的顺序 |
 
 - `sensors[i]` 正好是 VM 在 tick `i` 交给程序的那四个数组（`SensorsView` 的 owned 形式）。
+- 名字表不进纸带：镜像带着它，`rig` 指纹相同即同一个后端，所以重放的词汇表由镜像给出，
+  与录制时逐字相同。
 - `rulings` 的元素与 `--decisions` 写出的行同形，只是不带 `kind`——数组名就是 kind。
   一条裁决记录 `ticket`、被应用的 `tick`、`operations`、`completion`。
 
@@ -88,11 +83,11 @@ payload 不属于契约，[`isa.md`](isa.md) G9）。
 
 `--replay-run <PATH>`：
 
-1. 读整份文档，校验 `schema` 与形状；读不出或不认识是 `rt.tape`（退出 5）。
-2. 用 `vocabulary` 造一个 mock body：`shape()` 来自四张名字表，`sample()` 依次交回 `sensors`
-   的读数，`commit()` / `step()` 空转。它不驱动任何真实后端。
-3. 镜像由 `-i` 给出，逐项校验：`rig` 或 `hz` 不等 → `rt.replay`（3）；
-   镜像与词汇表的 shape 不等 → 既有的 `rt.shape-mismatch`（3）。
+1. 读整份文档，校验 `schema`；读不出或不认识是 `rt.tape`（退出 5）。
+2. 镜像由 `-i` 给出，逐项校验：`rig` 或 `hz` 不等 → `rt.replay`（3）。
+3. 用镜像的词汇表造一个 mock body：`shape()` 来自四张名字表，`sample()` 依次交回 `sensors`
+   的读数，`commit()` / `step()` 空转。读数与镜像的槽位形状不等 → `rt.tape`（5）。
+   它不驱动任何真实后端。
 4. 裁决直接从 `ruling` 记录回放（`Replay` 仲裁器），不需要外部仲裁器；`Load` 仍由宿主的
    `--actions` 解析——纸带不存动作字节，重放必须给同一批动作。
 5. 长度 = `sensors` 的条数；跑完即止。mock body 在纸带用尽后仍被要求读数时，报

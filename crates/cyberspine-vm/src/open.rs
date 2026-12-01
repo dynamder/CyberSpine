@@ -8,7 +8,7 @@ use cyberspine_core::binfmt::load::VerifiedImage;
 use cyberspine_runtime::io::read_image;
 use cyberspine_runtime::{
     ActionDirectory, ActionResolver, Backend, Fallback, Log, Params, RigPolicy, Runtime,
-    RuntimeConfig, Tape, vocabulary,
+    RuntimeConfig, Tape,
 };
 
 use crate::error::Error;
@@ -205,7 +205,6 @@ fn open_tape(options: &Options, image: &VerifiedImage) -> Option<Tape> {
         path,
         image.header().hz.get(),
         image.header().rig,
-        &vocabulary(image),
         &options.params,
     ))
 }
