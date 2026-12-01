@@ -93,7 +93,7 @@ R1.3 改动 arbiter 线格式：升 `ABI_VERSION`，或引入 v2 帧。
 
 - 屏幕-only 感知（无 mod / 无内部状态的游戏）。
 - 多游戏 body 抽象与标准 rig 库（键盘 / 鼠标 / 手柄）。
-- ISA 扩展：`.data` 数据段、`INX` 索引读、`CALL`/`RET`。
+- ISA 扩展：`.data` 数据段、`CALL`/`RET`；按运行期值取列表下标改为汇编期展开（§5.1），不进 ISA。
 - 冻结 `isa_version`、发布 crates。
 - 性能项：单块 arena、取消边界检查（[`exec.md`](docs/exec.md) §11）。
 
@@ -116,6 +116,35 @@ R1.3 改动 arbiter 线格式：升 `ABI_VERSION`，或引入 v2 帧。
 | D3 | 画面帧是否进 v1 录制 | 存储与帧率 | 先 PPM，每秒几帧 |
 | D4 | 慢路径模型部署形态（本地 / 云） | H3 的延迟与降级策略 | 本地规则 + 远端模型 |
 | D5 | 输入注入层级（游戏内 API / `SendInput` / 虚拟 HID） | 兼容性与工程风险 | 游戏内 API 优先；OS 层放 H5 |
+
+### 5.1 已记录的设计（未实现）：汇编期循环展开
+
+列表长度在装配期已知，所以"按运行期值取下标"不做成指令，而是把循环在装配期展开：`.for` 块按元素
+复制一份，下标始终是常量。这样 `isa.md` §1 第 5 条（索引按构造合法、零运行期边界检查）和 G12
+（只有 fuel 一种 fault）都不动，镜像格式与 `isa_version` 也不变。
+
+```asm
+.for k in inventory[0..8]        # 半开区间；`inventory` 单独写表示整段
+    IVGET   i2, inventory[k]
+    IEQ     i2, i1, L_found
+    JMP     L_next
+L_found:                          # 块内定义的标签按迭代改名（L_found@3）
+    SEXCITE equip, names[k]
+    JMP     L_done                # 块外标签原样
+L_next:
+.end
+```
+
+- 展开后 `inventory[k]` → `inventory_3`、`names[k]` → `names_3`，`L_found` 的引用与定义一起改名；
+  块外看不见带后缀的名字。
+- 循环变量是编译期 u32，只能出现在 `name[k]` 方括号里和数字立即数位置（`IMOVI i6, k`）；后者是
+  "运行期给槽位、程序选元素"所必需的。
+- 需要放开解析期限制：现在方括号与数字立即数只接受字面量（`text/imm.rs`、`assembler.rs` 的
+  `split_ref`）。
+- 待定：展开后指令数上限与嵌套深度；空范围是否报错（倾向报错）；是否要 `.slice name = list[a..b]`
+  这种命名声明（倾向不要）。
+- 为什么不是指令：`FVGETX`/`IVGETX` 一类会永久占用 ISA 与镜像契约，还要定义运行期越界语义，与
+  "零运行期检查"冲突；展开只是 `.csa` 语言层，`.csp` 仍是静态镜像。
 
 ## 6. 风险
 
