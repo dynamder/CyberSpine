@@ -11,6 +11,7 @@
 
 use cyberspine_rig::{Muscle, MuscleType, Name, Rig, RigError, RigTable};
 use serde::Deserialize;
+use serde_json::json;
 use thiserror::Error;
 
 /// The largest list a manifest may declare.
@@ -138,6 +139,32 @@ pub fn from_json(text: &str) -> Result<Manifest, ManifestError> {
     rig.sensors_i = sensors_i;
     rig.validate()?;
     Ok(Manifest { rig, sensor_lists })
+}
+
+/// The manifest text for a rig, without the sensor-list grouping: a list is an
+/// assembler convenience, and its expansion is already in the rig.
+pub fn to_json(rig: &Rig) -> String {
+    let muscle =
+        |muscle: &Muscle| json!({"name": muscle.name.as_str(), "type": type_name(muscle.ty)});
+    json!({
+        "rig": {"name": rig.name.as_ref(), "version": rig.version},
+        "muscles": rig.muscles.iter().map(muscle).collect::<Vec<_>>(),
+        "sensors_f": names(&rig.sensors_f),
+        "sensors_i": names(&rig.sensors_i),
+    })
+    .to_string()
+}
+
+fn names(list: &[Name]) -> Vec<&str> {
+    list.iter().map(Name::as_str).collect()
+}
+
+fn type_name(ty: MuscleType) -> &'static str {
+    match ty {
+        MuscleType::F32 => "f32",
+        MuscleType::I32 => "i32",
+        MuscleType::String => "string",
+    }
 }
 
 fn expand(

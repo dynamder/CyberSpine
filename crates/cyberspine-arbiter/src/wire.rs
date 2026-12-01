@@ -27,7 +27,15 @@ pub const MAGIC: [u8; 4] = *b"CSPA";
 ///
 /// 3 added the per-load `params` of `Operation::Load`: an arbiter and a host
 /// only agree on a ruling when both spell every operation the same way.
-pub const VERSION: u16 = 3;
+///
+/// 4 added `Sensors` to `InterruptEvent`: events carry values in the body's slot
+/// order, so an arbiter that reads them needs the name table once, before the
+/// first event.
+///
+/// 5 makes that table the body's manifest (`Hello::rig`): a rig is the one
+/// spelling of "what this body is", and the arbiter already resolves names
+/// against it.
+pub const VERSION: u16 = 5;
 
 /// The largest a single `source`, `note` or action reference may be.
 ///
@@ -67,6 +75,10 @@ impl TryFrom<u8> for Kind {
 pub struct Hello {
     pub version: u16,
     pub client: String,
+    /// The body every event of this session belongs to, as its manifest text.
+    /// A second hello with a different rig is refused: one arbiter serves one
+    /// body.
+    pub rig: String,
 }
 
 /// What the arbiter says about itself. Opaque to the host; worth recording next
@@ -82,7 +94,7 @@ pub struct Welcome {
 /// `seq` makes the exchange replayable: a transport that has to retry with a
 /// larger buffer re-sends the same `seq`, and the arbiter answers from its cache
 /// instead of delivering the events a second time.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Tick {
     pub seq: u64,
     pub now: u64,

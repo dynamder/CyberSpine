@@ -14,6 +14,7 @@ use std::path::Path;
 pub use cyberspine_plugin::dylib::DylibTransport;
 
 use crate::ArbiterError;
+use crate::Rig;
 use crate::abi;
 use crate::remote::{RemoteArbiter, Transport};
 
@@ -29,16 +30,17 @@ impl Transport for DylibTransport {
     }
 }
 
-/// Load an arbiter and introduce the host to it.
-pub fn open(path: &Path) -> Result<RemoteArbiter<DylibTransport>, ArbiterError> {
-    open_with_config(path, None)
+/// Load an arbiter and introduce the host and the body to it.
+pub fn open(path: &Path, rig: &Rig) -> Result<RemoteArbiter<DylibTransport>, ArbiterError> {
+    open_with_config(path, None, rig)
 }
 
 /// Load an arbiter with the config string its `create` will see.
 pub fn open_with_config(
     path: &Path,
     config: Option<&str>,
+    rig: &Rig,
 ) -> Result<RemoteArbiter<DylibTransport>, ArbiterError> {
     let transport = DylibTransport::load(path, config, ENDPOINT).map_err(ArbiterError::new)?;
-    RemoteArbiter::handshake(transport)
+    RemoteArbiter::handshake(transport, rig.clone())
 }

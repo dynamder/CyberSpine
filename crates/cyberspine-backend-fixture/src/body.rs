@@ -23,6 +23,7 @@ fn name(text: &str) -> Name {
 }
 
 pub struct Fixture {
+    rig: Rig,
     fingerprint: BoundFingerprint,
     commands: [f32; 2],
     muscles: [f32; 2],
@@ -31,8 +32,10 @@ pub struct Fixture {
 
 impl Fixture {
     pub fn new() -> Self {
+        let rig = rig();
         Self {
-            fingerprint: BoundFingerprint::of(&rig()),
+            fingerprint: BoundFingerprint::of(&rig),
+            rig,
             commands: [0.0; 2],
             muscles: [0.0; 2],
             tick: 0,
@@ -47,6 +50,10 @@ impl Default for Fixture {
 }
 
 impl Backend for Fixture {
+    fn rig(&self) -> &Rig {
+        &self.rig
+    }
+
     fn fingerprint(&self) -> BoundFingerprint {
         self.fingerprint
     }

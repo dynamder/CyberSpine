@@ -9,7 +9,7 @@ use std::collections::HashMap;
 
 use cyberspine_arbiter::{
     Arbiter, ArbiterError, Batch, Completion, Decision, InstanceId, InstanceView, InterruptEvent,
-    Operation, Params, Ruling, TicketId,
+    Operation, Params, Ruling, Sensors, TicketId,
 };
 
 use crate::id::IdSource;
@@ -117,9 +117,10 @@ impl Arbitration {
         scheduler: &Scheduler,
         available_actions: &[Box<str>],
         now: u64,
+        sensors: Option<&Sensors>,
     ) -> Poll {
         let mut poll = Poll::default();
-        self.deliver_parked(parked, scheduler, available_actions, &mut poll);
+        self.deliver_parked(parked, scheduler, available_actions, sensors, &mut poll);
         let batch = self.take_batch(now);
         self.apply_decisions(batch.decisions, scheduler, now, &mut poll);
         self.apply_abandoned(batch.abandoned, scheduler, now, &mut poll);
@@ -133,10 +134,13 @@ impl Arbitration {
         parked: Vec<Parked>,
         scheduler: &Scheduler,
         available_actions: &[Box<str>],
+        sensors: Option<&Sensors>,
         poll: &mut Poll,
     ) {
         for parked in parked {
-            let Some((event, report)) = self.event_for(parked, scheduler, available_actions) else {
+            let Some((event, report)) =
+                self.event_for(parked, scheduler, available_actions, sensors)
+            else {
                 continue;
             };
             if let Some(arbiter) = self.arbiter.as_mut() {
@@ -161,6 +165,7 @@ impl Arbitration {
         parked: Parked,
         scheduler: &Scheduler,
         available_actions: &[Box<str>],
+        sensors: Option<&Sensors>,
     ) -> Option<(InterruptEvent, Report)> {
         let coroutine = scheduler.coroutine(parked.instance)?;
         let ticket = self.ticket_ids.issue();
@@ -187,6 +192,9 @@ impl Arbitration {
             instances,
             actions: available_actions.to_vec(),
             image_hash: coroutine.image().content_hash(),
+            sensors: sensors
+                .cloned()
+                .expect("a parked instance always has the tick's snapshot"),
         };
         let report = Report::Interrupt {
             ticket,

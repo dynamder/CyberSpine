@@ -7,7 +7,7 @@ use cyberspine_arbiter::ArbiterError;
 use cyberspine_diag::{Anchor, Code, Diagnostic, exit};
 use cyberspine_run_report::Outcome;
 use cyberspine_runtime::io::LoadFileError;
-use cyberspine_runtime::{ActionError, BackendError, LoadError, LogError, RuntimeError};
+use cyberspine_runtime::{ActionError, BackendError, LoadError, LogError, RuntimeError, TapeError};
 use thiserror::Error;
 
 use crate::options::Feature;
@@ -52,6 +52,17 @@ pub enum Error {
     },
     #[error("{output} is also an input: writing it would truncate what this run reads")]
     OutputOverwrite { output: PathBuf, input: PathBuf },
+    #[error("`{first}` and `{second}` are the same file; each output needs its own path")]
+    OutputConflict { first: PathBuf, second: PathBuf },
+    /// The tape could not be written or read.
+    #[error(transparent)]
+    Tape(TapeError),
+    #[error("the recording was made for {what} {recorded}, this run has {image}")]
+    ReplayMismatch {
+        what: &'static str,
+        recorded: String,
+        image: String,
+    },
 }
 
 // Exit classes: the input was rejected (3), the run ended abnormally (4), or the
@@ -63,11 +74,18 @@ impl From<LogError> for Error {
     }
 }
 
+impl From<TapeError> for Error {
+    fn from(source: TapeError) -> Self {
+        Self::Tape(source)
+    }
+}
+
 impl From<RuntimeError> for Error {
     fn from(source: RuntimeError) -> Self {
         match source {
             RuntimeError::Backend(error) => Self::Backend(error),
             RuntimeError::Decisions(error) => Self::from(error),
+            RuntimeError::Tape(error) => Self::Tape(error),
         }
     }
 }
@@ -81,12 +99,19 @@ const RT_SIGNAL: Code = Code::new("rt.signal");
 const RT_ACTIONS: Code = Code::new("rt.actions");
 const RT_DECISIONS: Code = Code::new("rt.decisions");
 const RT_OUTPUT_OVERWRITE: Code = Code::new("rt.output-overwrite");
+const RT_OUTPUT_CONFLICT: Code = Code::new("rt.output-conflict");
+const RT_TAPE: Code = Code::new("rt.tape");
+const RT_REPLAY: Code = Code::new("rt.replay");
 
 impl Error {
     /// How the CLI should exit for this failure.
     pub fn class(&self) -> u8 {
         match self {
-            Self::NoImage | Self::Load { .. } | Self::OutputOverwrite { .. } => exit::REJECTED,
+            Self::NoImage
+            | Self::Load { .. }
+            | Self::OutputOverwrite { .. }
+            | Self::OutputConflict { .. }
+            | Self::ReplayMismatch { .. } => exit::REJECTED,
             Self::Image { source, .. } => match source {
                 LoadFileError::Io { .. } => exit::ENVIRONMENT,
                 LoadFileError::FileTooLarge { .. } | LoadFileError::Image(_) => exit::REJECTED,
@@ -147,6 +172,29 @@ impl Error {
                 items.push(Diagnostic::error(RT_DECISIONS, source.to_string()));
                 items
             }
+            Self::Tape(source) => vec![Diagnostic::error(RT_TAPE, source.to_string())],
+            Self::OutputConflict { first, second } => vec![
+                Diagnostic::error(
+                    RT_OUTPUT_CONFLICT,
+                    format!(
+                        "`{}` and `{}` are the same file",
+                        first.display(),
+                        second.display()
+                    ),
+                )
+                .with_help("choose a distinct path for each output"),
+            ],
+            Self::ReplayMismatch {
+                what,
+                recorded,
+                image,
+            } => vec![
+                Diagnostic::error(
+                    RT_REPLAY,
+                    format!("the recording was made for {what} {recorded}, this run has {image}"),
+                )
+                .with_help("replay the image the run was recorded with"),
+            ],
             Self::OutputOverwrite { output, input } => vec![
                 Diagnostic::error(
                     RT_OUTPUT_OVERWRITE,

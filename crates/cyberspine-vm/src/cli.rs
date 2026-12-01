@@ -40,6 +40,20 @@ pub struct Args {
     #[arg(long, value_name = "PATH")]
     pub decisions: Option<PathBuf>,
 
+    /// Write the run tape (the sensors and rulings an exact replay needs).
+    #[arg(long, value_name = "PATH", conflicts_with = "replay_run")]
+    pub record: Option<PathBuf>,
+
+    /// Replay a run from its tape: same images, no body.
+    #[arg(
+        long = "replay-run",
+        value_name = "PATH",
+        conflicts_with_all = [
+            "backend", "interrupt", "replay", "var", "ticks", "until_halt", "unpaced", "record"
+        ]
+    )]
+    pub replay_run: Option<PathBuf>,
+
     /// What the arbiter falls back to when it cannot decide (`stop` or `continue`).
     #[arg(long, value_enum, default_value_t = OnInterrupt::Stop)]
     pub on_interrupt: OnInterrupt,
@@ -144,6 +158,8 @@ impl Args {
             actions: self.actions.clone(),
             replay: self.replay.clone(),
             decisions: self.decisions.clone(),
+            record: self.record.clone(),
+            replay_run: self.replay_run.clone(),
             params: params(&self.var)?,
         })
     }
