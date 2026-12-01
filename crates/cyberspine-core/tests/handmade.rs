@@ -55,7 +55,7 @@ fn fixture_bytes(name: &str) -> Vec<u8> {
 // ---------------------------------------------------------------------------
 
 /// The number of instructions in the valid golden: one per opcode.
-const CODE_LEN: usize = 50;
+const CODE_LEN: usize = 52;
 
 /// Assemble one instruction word at the exact bit layout of `isa.md` §1.1:
 /// `[63..56] op  [55..50] rd  [49..44] ra  [43..38] rb  [37..32] rc  [31..0] imm`.
@@ -118,22 +118,24 @@ const CODE: [u64; CODE_LEN] = [
     w(0x5C, 0, 1, 2, 0, 0),               // 36  INE    i1, i2, +0
     // 0x60 input
     w(0x60, 19, 0, 0, 0, 3), // 37  FSENSE f19, sensor_f[3] = pressure
-    w(0x61, 7, 0, 0, 0, 1),  // 38  ISENSE i7, sensor_i[1] = errors
+    w(0x61, 7, 0, 0, 0, 2),  // 38  ISENSE i7, sensor_i[2] = errors
     // 0x70 suspend
     w(0x70, 0, 0, 0, 0, 0),           // 39  YIELD
     w(0x71, 0, 0, 0, 0, 0x3F00_0000), // 40  WAIT   0.5
     // 0x80 excite
-    w(0x80, 0, 20, 0, 0, 1), // 41  FEXCITE brow (muscle 1), f20
+    w(0x80, 0, 20, 0, 0, 1),      // 41  FEXCITE brow (muscle 1), f20
+    w(0x81, 0, 1, 0, 0, 2),       // 42  IEXCITE slot (muscle 2), i1
+    w(0x82, 0, 0, 0, 0, 3 << 16), // 43  SEXCITE voice (muscle 3), var_s[0]
     // 0x90 task variables
     w(0x90, 21, 0, 0, 0, 2), // 42  FVGET  f21, var_f[2] = tmp
     w(0x91, 0, 1, 0, 0, 1),  // 43  FVSET  var_f[1] = phase, f1
     w(0x92, 8, 0, 0, 0, 1),  // 44  IVGET  i8, var_i[1] = state
     w(0x93, 0, 1, 0, 0, 2),  // 45  IVSET  var_i[2] = limit, i1
     // 0xA0 misc
-    w(0xA1, 0, 0, 0, 0, 0), // 46  NOP
-    w(0xA2, 0, 0, 0, 0, 0), // 47  FLUSH
-    w(0x72, 0, 0, 0, 0, 0), // 48  INTR   reason[0]
-    w(0xA0, 0, 0, 0, 0, 0), // 49  HALT
+    w(0xA1, 0, 0, 0, 0, 0), // 48  NOP
+    w(0xA2, 0, 0, 0, 0, 0), // 49  FLUSH
+    w(0x72, 0, 0, 0, 0, 0), // 50  INTR   reason[0]
+    w(0xA0, 0, 0, 0, 0, 0), // 51  HALT
 ];
 
 /// Build the 96-byte fixed header at the exact offsets of `binfmt.md` §4.
@@ -145,21 +147,21 @@ fn hand_header(file_len: usize, code_len: usize) -> [u8; HEADER_LEN] {
     let mut h = [0u8; HEADER_LEN];
 
     h[0..4].copy_from_slice(b"CSPX"); //  0  magic
-    h[4..6].copy_from_slice(&0x0840u16.to_le_bytes()); //  4  format 1.1.0
-    h[6..8].copy_from_slice(&1u16.to_le_bytes()); //  6  isa_version = 1
+    h[4..6].copy_from_slice(&0x1000u16.to_le_bytes()); //  4  format 2.0.0
+    h[6..8].copy_from_slice(&2u16.to_le_bytes()); //  6  isa_version = 2
     h[8..10].copy_from_slice(&0u16.to_le_bytes()); //  8  reserved_a = 0
     h[10..12].copy_from_slice(&0u16.to_le_bytes()); // 10  flags = 0
     h[12..16].copy_from_slice(&(file_len as u32).to_le_bytes()); // 12  file_len
     h[16..20].copy_from_slice(&(code_len as u32).to_le_bytes()); // 16  code_len
     h[20..22].copy_from_slice(&3u16.to_le_bytes()); // 20  layer = 3
     h[22..24].copy_from_slice(&0u16.to_le_bytes()); // 22  reserved0 = 0
-    h[24..28].copy_from_slice(&2u32.to_le_bytes()); // 24  muscle_count = 2
+    h[24..28].copy_from_slice(&4u32.to_le_bytes()); // 24  muscle_count = 4
     h[28..32].copy_from_slice(&4u32.to_le_bytes()); // 28  sensor_f_count = 4
-    h[32..36].copy_from_slice(&3u32.to_le_bytes()); // 32  sensor_i_count = 3
+    h[32..36].copy_from_slice(&4u32.to_le_bytes()); // 32  sensor_i_count = 4
     h[36..40].copy_from_slice(&3u32.to_le_bytes()); // 36  var_f_count = 3
     h[40..44].copy_from_slice(&3u32.to_le_bytes()); // 40  var_i_count = 3
     h[44..48].copy_from_slice(&120u32.to_le_bytes()); // 44  hz = 120
-    h[48..52].copy_from_slice(&0u32.to_le_bytes()); // 48  reserved_b = 0
+    h[48..52].copy_from_slice(&1u32.to_le_bytes()); // 48  var_s_count = 1
     h[52..56].copy_from_slice(&8192u32.to_le_bytes()); // 52  fuel = 8192
     h[56..60].copy_from_slice(&12.5f32.to_bits().to_le_bytes()); // 56  max_wait = 12.5
     h[60..64].copy_from_slice(&1u32.to_le_bytes()); // 60  reason_count = 1
@@ -176,9 +178,15 @@ fn handmade_valid() -> Vec<u8> {
     // --- metadata tables, in the §3 order, gap free ---
     let mut tables: Vec<u8> = Vec::new();
 
-    // muscles (§6.2): index is the muscle id.
+    // muscles (§6.2): index is the muscle id, then its type byte.
     tables.extend_from_slice(b"mouth\0");
+    tables.push(0); // f32
     tables.extend_from_slice(b"brow\0");
+    tables.push(0); // f32
+    tables.extend_from_slice(b"slot\0");
+    tables.push(1); // i32
+    tables.extend_from_slice(b"voice\0");
+    tables.push(2); // string
 
     // sensors_f (§6.3): the first muscle_count entries are the read-back (M4),
     // then the built-in dt, then a backend observable.
@@ -191,7 +199,10 @@ fn handmade_valid() -> Vec<u8> {
     tables.extend_from_slice(b"pressure\0");
     tables.push(1); // src = BACKEND
 
-    // sensors_i (§6.3): the built-in tick, then two backend observables.
+    // sensors_i (§6.3): the i32 read-back, then the built-in tick and two
+    // backend observables.
+    tables.extend_from_slice(b"slot\0");
+    tables.push(0); // src = MUSCLE
     tables.extend_from_slice(b"tick\0");
     tables.push(3); // src = BUILTIN_TICK
     tables.extend_from_slice(b"errors\0");
@@ -199,21 +210,33 @@ fn handmade_valid() -> Vec<u8> {
     tables.extend_from_slice(b"phase\0");
     tables.push(1); // src = BACKEND
 
-    // vars_f (§6.4): initial values are f32 bit patterns, NaN included.
+    // vars_f (§6.4): initial values are f32 bit patterns, NaN included, plus
+    // the flags byte.
     tables.extend_from_slice(b"gain\0");
     tables.extend_from_slice(&0.5f32.to_bits().to_le_bytes());
+    tables.push(0);
     tables.extend_from_slice(b"phase\0");
     tables.extend_from_slice(&0.0f32.to_bits().to_le_bytes());
+    tables.push(0);
     tables.extend_from_slice(b"tmp\0");
     tables.extend_from_slice(&f32::from_bits(0x7FC0_0001).to_bits().to_le_bytes());
+    tables.push(0);
 
-    // vars_i (§6.4): two's-complement i32.
+    // vars_i (§6.4): two's-complement i32, plus the flags byte.
     tables.extend_from_slice(b"count\0");
     tables.extend_from_slice(&(-7i32).to_le_bytes());
+    tables.push(0);
     tables.extend_from_slice(b"state\0");
     tables.extend_from_slice(&0i32.to_le_bytes());
+    tables.push(0);
     tables.extend_from_slice(b"limit\0");
     tables.extend_from_slice(&100i32.to_le_bytes());
+    tables.push(0);
+
+    // vars_s (§6.4): name, text, flags. `SEXCITE` reads this text.
+    tables.extend_from_slice(b"word\0");
+    tables.extend_from_slice(b"sword\0");
+    tables.push(0);
 
     // reasons (§6.6): one stored template, variables by index.
     tables.extend_from_slice(b"halted at {f1:.2}\0");
@@ -286,12 +309,12 @@ const LAST: usize = CODE_LEN - 1;
 /// not a second copy of the bytes.
 #[test]
 fn an_older_minor_loads_with_a_warning() {
-    let older = rehash(&handmade_valid(), &[(4, &0x0800u16.to_le_bytes())]);
+    let newer = rehash(&handmade_valid(), &[(4, &0x11C0u16.to_le_bytes())]);
 
     let mut diagnostics = cyberspine_diag::Diagnostics::new(false);
-    let loaded = VerifiedImage::from_bytes_with(&older, &mut diagnostics);
+    let loaded = VerifiedImage::from_bytes_with(&newer, &mut diagnostics);
 
-    assert!(loaded.is_ok(), "an older minor is a warning, not a refusal");
+    assert!(loaded.is_ok(), "a newer minor is a warning, not a refusal");
     assert!(
         diagnostics
             .items()
@@ -333,32 +356,32 @@ fn the_hand_assembled_bytes_match_the_offset_table() {
     let bytes = handmade_valid();
     assert_eq!(
         bytes.len(),
-        662,
-        "96 header + 400 code + 134 tables + 32 hash"
+        717,
+        "96 header + 416 code + 173 tables + 32 hash"
     );
 
     // §4, field by field, read straight out of the byte string.
     assert_eq!(&bytes[0..4], b"CSPX");
-    assert_eq!(u16::from_le_bytes(bytes[4..6].try_into().unwrap()), 0x0840);
-    assert_eq!(u16::from_le_bytes(bytes[6..8].try_into().unwrap()), 1);
+    assert_eq!(u16::from_le_bytes(bytes[4..6].try_into().unwrap()), 0x1000);
+    assert_eq!(u16::from_le_bytes(bytes[6..8].try_into().unwrap()), 2);
     assert_eq!(
         u16::from_le_bytes(bytes[8..10].try_into().unwrap()),
         0,
         "reserved_a must be zero"
     );
     assert_eq!(u16::from_le_bytes(bytes[20..22].try_into().unwrap()), 3);
-    assert_eq!(u32::from_le_bytes(bytes[12..16].try_into().unwrap()), 662);
-    assert_eq!(u32::from_le_bytes(bytes[16..20].try_into().unwrap()), 50);
-    assert_eq!(u32::from_le_bytes(bytes[24..28].try_into().unwrap()), 2);
+    assert_eq!(u32::from_le_bytes(bytes[12..16].try_into().unwrap()), 717);
+    assert_eq!(u32::from_le_bytes(bytes[16..20].try_into().unwrap()), 52);
+    assert_eq!(u32::from_le_bytes(bytes[24..28].try_into().unwrap()), 4);
     assert_eq!(u32::from_le_bytes(bytes[28..32].try_into().unwrap()), 4);
-    assert_eq!(u32::from_le_bytes(bytes[32..36].try_into().unwrap()), 3);
+    assert_eq!(u32::from_le_bytes(bytes[32..36].try_into().unwrap()), 4);
     assert_eq!(u32::from_le_bytes(bytes[36..40].try_into().unwrap()), 3);
     assert_eq!(u32::from_le_bytes(bytes[40..44].try_into().unwrap()), 3);
     assert_eq!(u32::from_le_bytes(bytes[44..48].try_into().unwrap()), 120);
     assert_eq!(
         u32::from_le_bytes(bytes[48..52].try_into().unwrap()),
-        0,
-        "reserved_b must be zero"
+        1,
+        "var_s_count"
     );
     assert_eq!(u32::from_le_bytes(bytes[52..56].try_into().unwrap()), 8192);
     assert_eq!(
@@ -421,7 +444,7 @@ fn golden_valid_all_loads_and_decodes() {
 
     // Header: every scalar non-default.
     assert_eq!(image.header().layer, 3);
-    assert_eq!(image.header().isa_version, 1);
+    assert_eq!(image.header().isa_version, 2);
     assert_eq!(image.header().hz.get(), 120);
     assert_eq!(image.header().fuel, 8192);
     assert_eq!(image.header().max_wait.get(), 12.5);
@@ -445,20 +468,26 @@ fn golden_valid_all_loads_and_decodes() {
     assert_eq!(image.code()[41].imm_index(), 1);
     // `FLUSH` sits between `NOP` and the trailing `HALT`, and its canonical form
     // is the bare opcode: every other field zero (§9.3 I2).
-    assert_eq!(image.code()[47].op, OpCode::Flush);
+    assert_eq!(image.code()[49].op, OpCode::Flush);
     assert_eq!(
-        image.code()[47].encode(),
+        image.code()[49].encode(),
         0xA2u64 << 56,
         "FLUSH must be a zero-operand word"
     );
-    assert_eq!(image.code()[48].op, OpCode::Intr);
-    assert_eq!(image.code()[48].imm_index(), 0, "INTR names reason[0]");
+    assert_eq!(image.code()[50].op, OpCode::Intr);
+    assert_eq!(image.code()[50].imm_index(), 0, "INTR names reason[0]");
     assert_eq!(image.code()[LAST].op, OpCode::Halt);
 
     // Metadata: every table populated, read-back invariant (M4) intact.
-    assert_eq!(image.muscles().len(), 2);
+    assert_eq!(image.muscles().len(), 4);
     assert_eq!(image.name(image.muscles()[0].name), "mouth");
+    assert_eq!(image.muscles()[0].ty, cyberspine_core::rig::MuscleType::F32);
     assert_eq!(image.name(image.muscles()[1].name), "brow");
+    assert_eq!(image.muscles()[2].ty, cyberspine_core::rig::MuscleType::I32);
+    assert_eq!(
+        image.muscles()[3].ty,
+        cyberspine_core::rig::MuscleType::String
+    );
 
     assert_eq!(image.sensors_f().len(), 4);
     assert_eq!(image.name(image.sensors_f()[0].name), "mouth");
@@ -470,10 +499,12 @@ fn golden_valid_all_loads_and_decodes() {
     assert_eq!(image.name(image.sensors_f()[3].name), "pressure");
     assert_eq!(image.sensors_f()[3].source, SensorSource::Backend);
 
-    assert_eq!(image.sensors_i().len(), 3);
-    assert_eq!(image.name(image.sensors_i()[0].name), "tick");
-    assert_eq!(image.sensors_i()[0].source, SensorSource::BuiltinTick);
-    assert_eq!(image.sensors_i()[1].source, SensorSource::Backend);
+    assert_eq!(image.sensors_i().len(), 4);
+    assert_eq!(image.name(image.sensors_i()[0].name), "slot");
+    assert_eq!(image.sensors_i()[0].source, SensorSource::Muscle);
+    assert_eq!(image.name(image.sensors_i()[1].name), "tick");
+    assert_eq!(image.sensors_i()[1].source, SensorSource::BuiltinTick);
+    assert_eq!(image.sensors_i()[2].source, SensorSource::Backend);
 
     assert_eq!(image.vars_f().len(), 3);
     assert_eq!(image.vars_f()[0].init, 0.5);
@@ -592,7 +623,7 @@ fn a_jump_past_the_end_is_refused() {
         LoadError::JumpTargetOutOfRange {
             index: 0,
             offset: 100,
-            code_len: 50,
+            code_len: 52,
         } => {}
         other => panic!("a jump past the end was not refused by I6: {other}"),
     }

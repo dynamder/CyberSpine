@@ -2,9 +2,12 @@
 //! bodies (`docs/exec.md` §2–§8).
 
 use alloc::boxed::Box;
+use alloc::sync::Arc;
 use alloc::vec;
+use alloc::vec::Vec;
 
 use crate::registers::Registers;
+use cyberspine_binfmt::input::ResolvedInputs;
 use cyberspine_binfmt::load::VerifiedImage;
 use cyberspine_binfmt::plan::{SensorFSource, SensorISource};
 use cyberspine_binfmt::reason::{ReasonView, StoredTemplate};
@@ -13,22 +16,42 @@ use cyberspine_isa::clock::{Hz, Seconds};
 use cyberspine_isa::jump::jump_target_unchecked;
 use cyberspine_isa::math;
 use cyberspine_isa::register::RegId;
-use cyberspine_isa::{Insn, OpCode};
+use cyberspine_isa::{Insn, OpCode, string_excite_muscle, string_excite_var};
+
+/// One muscle's published command (`docs/isa.md` §4.10).
+///
+/// The variant is decided by the muscle's declared type, which the loader
+/// checked against the opcode; the interpreter never inspects it. `Str` owns an
+/// `Arc<str>` so the merge clones a reference count, not the text — the tick
+/// path stays allocation-free.
+#[derive(Debug, Clone, PartialEq)]
+pub enum MuscleCommand {
+    F32(f32),
+    I32(i32),
+    Str(Arc<str>),
+}
 
 /// The per-tick sensor snapshot, frozen for every coroutine in the tick
 /// (`docs/isa.md` §G7).
 ///
 /// `f` and `i` are the backend's packed observables, not the image's sensor
-/// tables: a sensor that reads a muscle is resolved through `muscles` instead.
+/// tables: a sensor that reads a muscle is resolved through `muscles_f` /
+/// `muscles_i` instead.
 pub struct SensorsView<'s> {
     pub f: &'s [f32],
     pub i: &'s [i32],
-    pub muscles: &'s [f32],
+    pub muscles_f: &'s [f32],
+    pub muscles_i: &'s [i32],
 }
 
 impl<'s> SensorsView<'s> {
-    pub fn new(f: &'s [f32], i: &'s [i32], muscles: &'s [f32]) -> Self {
-        Self { f, i, muscles }
+    pub fn new(f: &'s [f32], i: &'s [i32], muscles_f: &'s [f32], muscles_i: &'s [i32]) -> Self {
+        Self {
+            f,
+            i,
+            muscles_f,
+            muscles_i,
+        }
     }
 }
 
@@ -120,10 +143,14 @@ pub struct Coroutine {
     regs: Registers,
     vars_f: Box<[f32]>,
     vars_i: Box<[i32]>,
-    pending: Box<[f32]>,
-    published: Box<[f32]>,
-    pend_mask: Mask,
-    publ_mask: Mask,
+    /// The per-instance string values `SEXCITE` reads (`docs/isa.md` §4.10).
+    ///
+    /// Built once at load from the image's texts plus the host's input values.
+    /// There are no instructions that change a string at run time, so this table
+    /// is immutable after construction.
+    strings: Box<[Arc<str>]>,
+    pending: Box<[Option<MuscleCommand>]>,
+    published: Box<[Option<MuscleCommand>]>,
 
     wake_at: u64,
     status: Status,
@@ -134,16 +161,41 @@ pub struct Coroutine {
 impl Coroutine {
     /// A firmware coroutine: id 0 and no action name, because there is no host
     /// to issue either.
+    ///
+    /// # Panics
+    ///
+    /// If the image declares a required input. There is no host to ask, so that
+    /// image cannot run; use [`Coroutine::with_inputs`] where a host resolves
+    /// the values.
     pub fn new(image: VerifiedImage) -> Self {
-        Self::with_identity(InstanceId::FIRMWARE, Box::default(), image)
+        let inputs = image
+            .image()
+            .resolve_inputs(|_| None)
+            .expect("Coroutine::new is for input-less images; use Coroutine::with_inputs");
+        Self::with_inputs(InstanceId::FIRMWARE, Box::default(), image, inputs)
     }
 
-    /// A hosted coroutine: the id and the action name come from the host, so an
-    /// interrupt can name both without the image carrying a path.
-    pub fn with_identity(id: InstanceId, action: Box<str>, image: VerifiedImage) -> Self {
+    /// A hosted coroutine: the id and the action name come from the host, and
+    /// the input values have already been resolved against the image.
+    pub fn with_inputs(
+        id: InstanceId,
+        action: Box<str>,
+        image: VerifiedImage,
+        inputs: ResolvedInputs,
+    ) -> Self {
         let muscles = image.muscles().len();
-        let vars_f = image.vars_f().iter().map(|var| var.init).collect();
-        let vars_i = image.vars_i().iter().map(|var| var.init).collect();
+        let vars_f = inputs.vars_f.into_boxed_slice();
+        let vars_i = inputs.vars_i.into_boxed_slice();
+        let strings = image
+            .vars_s()
+            .iter()
+            .enumerate()
+            .map(|(index, var)| match &inputs.strings[index] {
+                Some(text) => Arc::from(&**text),
+                None => Arc::from(image.name(var.text)),
+            })
+            .collect::<Vec<_>>()
+            .into_boxed_slice();
         Self {
             id,
             action,
@@ -152,10 +204,9 @@ impl Coroutine {
             regs: Registers::new(),
             vars_f,
             vars_i,
-            pending: vec![0.0; muscles].into_boxed_slice(),
-            published: vec![0.0; muscles].into_boxed_slice(),
-            pend_mask: Mask::new(muscles),
-            publ_mask: Mask::new(muscles),
+            strings,
+            pending: vec![None; muscles].into_boxed_slice(),
+            published: vec![None; muscles].into_boxed_slice(),
             wake_at: 0,
             status: Status::Suspended,
             fault: None,
@@ -196,10 +247,16 @@ impl Coroutine {
             backend_i
         );
         assert!(
-            sensors.muscles.len() >= self.image.muscles().len(),
-            "host contract: {} muscle read-backs sampled, {} declared",
-            sensors.muscles.len(),
-            self.image.muscles().len()
+            sensors.muscles_f.len() >= self.f32_muscles(),
+            "host contract: {} f32 muscle read-backs sampled, {} declared",
+            sensors.muscles_f.len(),
+            self.f32_muscles()
+        );
+        assert!(
+            sensors.muscles_i.len() >= self.i32_muscles(),
+            "host contract: {} i32 muscle read-backs sampled, {} declared",
+            sensors.muscles_i.len(),
+            self.i32_muscles()
         );
         match self.status {
             Status::Suspended => {}
@@ -305,6 +362,28 @@ impl Coroutine {
         self.published.len()
     }
 
+    /// How many f32 muscles the image declares — the length of the backend's
+    /// `muscles_f` read-back array.
+    pub fn f32_muscles(&self) -> usize {
+        self.image
+            .plan()
+            .f
+            .iter()
+            .filter(|source| matches!(source, SensorFSource::Muscle(_)))
+            .count()
+    }
+
+    /// How many i32 muscles the image declares — the length of the backend's
+    /// `muscles_i` read-back array.
+    pub fn i32_muscles(&self) -> usize {
+        self.image
+            .plan()
+            .i
+            .iter()
+            .filter(|source| matches!(source, SensorISource::Muscle(_)))
+            .count()
+    }
+
     /// The published command for one muscle, or `None` if this coroutine has
     /// never flushed a value for it (`docs/isa.md` §8.2).
     ///
@@ -317,8 +396,8 @@ impl Coroutine {
     /// a caller error: a `VerifiedImage` cannot address a muscle outside its own
     /// table (I5), and the host admits only images whose muscle table equals the
     /// host's scale.
-    pub fn published(&self, muscle: usize) -> Option<f32> {
-        self.publ_mask.test(muscle).then(|| self.published[muscle])
+    pub fn published(&self, muscle: usize) -> Option<MuscleCommand> {
+        self.published[muscle].clone()
     }
 
     pub fn registers(&self) -> &Registers {
@@ -342,7 +421,8 @@ impl Coroutine {
         let text = self.image.reason(reason as usize);
         let vars_f = self.image.vars_f().len() as u32;
         let vars_i = self.image.vars_i().len() as u32;
-        match StoredTemplate::parse(text, vars_f, vars_i) {
+        let vars_s = self.image.vars_s().len() as u32;
+        match StoredTemplate::parse(text, vars_f, vars_i, vars_s) {
             Ok(template) => template.render(self).into_boxed_str(),
             Err(_) => text.into(),
         }
@@ -505,7 +585,7 @@ impl Coroutine {
             OpCode::Fsense => {
                 let value = match self.image.plan().f[insn.imm_index()] {
                     SensorFSource::Backend(observable) => sensors.f[observable],
-                    SensorFSource::Muscle(muscle) => sensors.muscles[muscle],
+                    SensorFSource::Muscle(muscle) => sensors.muscles_f[muscle],
                     SensorFSource::Dt => dt,
                 };
                 self.wf(insn.rd, value);
@@ -514,6 +594,7 @@ impl Coroutine {
             OpCode::Isense => {
                 let value = match self.image.plan().i[insn.imm_index()] {
                     SensorISource::Backend(observable) => sensors.i[observable],
+                    SensorISource::Muscle(muscle) => sensors.muscles_i[muscle],
                     SensorISource::Tick => now as i32,
                 };
                 self.wi(insn.rd, value);
@@ -533,8 +614,21 @@ impl Coroutine {
             OpCode::Fexcite => {
                 let muscle = insn.imm_index();
                 let value = self.rf(insn.ra);
-                self.pending[muscle] = value;
-                self.pend_mask.set(muscle);
+                self.pending[muscle] = Some(MuscleCommand::F32(value));
+                Flow::Next
+            }
+            OpCode::Iexcite => {
+                let muscle = insn.imm_index();
+                let value = self.ri(insn.ra);
+                self.pending[muscle] = Some(MuscleCommand::I32(value));
+                Flow::Next
+            }
+            // The loader checked both halves of the packed immediate (I5), so
+            // execution only copies the string variable's value.
+            OpCode::Sexcite => {
+                let muscle = string_excite_muscle(insn.imm) as usize;
+                let var = string_excite_var(insn.imm) as usize;
+                self.pending[muscle] = Some(MuscleCommand::Str(self.strings[var].clone()));
                 Flow::Next
             }
 
@@ -564,13 +658,11 @@ impl Coroutine {
             OpCode::Halt => Flow::Halt,
             OpCode::Nop => Flow::Next,
             OpCode::Flush => {
-                for muscle in 0..self.published.len() {
-                    if self.pend_mask.test(muscle) {
-                        self.published[muscle] = self.pending[muscle];
-                        self.publ_mask.set(muscle);
+                for (published, pending) in self.published.iter_mut().zip(self.pending.iter_mut()) {
+                    if let Some(command) = pending.take() {
+                        *published = Some(command);
                     }
                 }
-                self.pend_mask.clear_all();
                 Flow::Next
             }
         }
@@ -593,6 +685,10 @@ impl ReasonView for Coroutine {
     fn vi(&self, var: u32) -> Option<i32> {
         self.vars_i.get(var as usize).copied()
     }
+
+    fn vs(&self, var: u32) -> Option<&str> {
+        self.strings.get(var as usize).map(AsRef::as_ref)
+    }
 }
 
 /// What an instruction body tells the loop to do — the only way `pc` moves is
@@ -604,30 +700,6 @@ enum Flow {
     Wait(u64),
     Interrupt(u32),
     Halt,
-}
-
-/// Bit `i` says "muscle `i` has a value" — one word per 64 muscles, never cleared
-/// by `published` (`docs/isa.md` §G10).
-struct Mask(Box<[u64]>);
-
-impl Mask {
-    fn new(bits: usize) -> Self {
-        Self(vec![0; bits.div_ceil(64)].into_boxed_slice())
-    }
-
-    #[inline]
-    fn set(&mut self, bit: usize) {
-        self.0[bit / 64] |= 1u64 << (bit % 64);
-    }
-
-    #[inline]
-    fn test(&self, bit: usize) -> bool {
-        self.0[bit / 64] & (1u64 << (bit % 64)) != 0
-    }
-
-    fn clear_all(&mut self) {
-        self.0.fill(0);
-    }
 }
 
 /// `ceil(seconds × hz)`, in f64 because a 1e-7 relative error becomes a whole

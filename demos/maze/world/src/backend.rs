@@ -6,12 +6,12 @@
 //! and any viewer can know is a name in `maze.rig.json`.
 
 use cyberspine_core::rig::{BoundFingerprint, Name, Rig};
-use cyberspine_runtime::{Backend, BackendError, Shape, Snapshot};
+use cyberspine_runtime::{Backend, BackendError, MuscleCommand, Shape, Snapshot};
 
 use crate::grid::{Cell, DEFAULT_LAYOUT, Grid, Heading};
 
 pub const RIG_NAME: &str = "maze-runner";
-pub const RIG_VERSION: u32 = 2;
+pub const RIG_VERSION: u32 = 3;
 
 /// The body's actuators, in physical-index order. A command at or above `0.5`
 /// means "do it this tick"; the value is held until the program lowers it.
@@ -122,7 +122,7 @@ impl SensorI {
 pub fn rig() -> Rig {
     let mut rig = Rig::new(RIG_NAME, RIG_VERSION);
     for muscle in Muscle::ALL {
-        rig = rig.muscle(name(muscle.name()));
+        rig = rig.muscle_f(name(muscle.name()));
     }
     for sensor in SensorF::ALL {
         rig = rig.sensor_f(name(sensor.name()));
@@ -235,7 +235,8 @@ impl Backend for MazeBackend {
     /// fingerprint hashes, counted once.
     fn shape(&self) -> Shape {
         Shape {
-            muscles: Muscle::ALL.len(),
+            muscles_f: Muscle::ALL.len(),
+            muscles_i: 0,
             sensors_f: SensorF::ALL.len(),
             sensors_i: SensorI::ALL.len(),
         }
@@ -257,15 +258,15 @@ impl Backend for MazeBackend {
         out.i[SensorI::Turns.index()] = count(self.turns);
         out.i[SensorI::Bumps.index()] = count(self.bumps);
 
-        out.muscles.copy_from_slice(&self.commands);
+        out.muscles_f.copy_from_slice(&self.commands);
         Ok(())
     }
 
     /// Latch this tick's published commands. A muscle keeps its last value
     /// until a program changes it; `None` means no instance published it.
-    fn commit(&mut self, commands: &[Option<f32>], _dt: f32) -> Result<(), BackendError> {
+    fn commit(&mut self, commands: &[Option<MuscleCommand>], _dt: f32) -> Result<(), BackendError> {
         for (held, command) in self.commands.iter_mut().zip(commands) {
-            if let Some(command) = command {
+            if let Some(MuscleCommand::F32(command)) = command {
                 *held = *command;
             }
         }

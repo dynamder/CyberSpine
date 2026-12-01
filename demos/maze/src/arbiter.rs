@@ -1,14 +1,15 @@
 //! The demo's linked arbiter: an unsigned junction, a back-off, then a turn.
 //!
 //! Round one silences the asker and loads a one-tick reverse. After a few ticks
-//! round two loads a `maze_left` or `maze_right` image and stops the asker. The
-//! two images are the same program with a different `turn` initial value, so the
-//! arbiter's choice is the direction.
+//! round two loads the maze again with `turn` bound to 1 or 2, and stops the
+//! asker. One image serves both directions: the direction is the load's
+//! parameter, not another build.
 
 use std::collections::VecDeque;
 
 use cyberspine_arbiter::{
-    Arbiter, Batch, Completion, Decision, InstanceId, InterruptEvent, Operation, Ruling, TicketId,
+    Arbiter, Batch, Completion, Decision, InstanceId, InterruptEvent, Operation, Params, Ruling,
+    TicketId,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -18,11 +19,14 @@ enum Turn {
 }
 
 impl Turn {
-    fn action(self) -> &'static str {
-        match self {
-            Self::Left => "maze_left.csa",
-            Self::Right => "maze_right.csa",
-        }
+    fn params(self) -> Params {
+        Params::from_iter([(
+            "turn",
+            match self {
+                Self::Left => "1",
+                Self::Right => "2",
+            },
+        )])
     }
 
     fn note(self) -> &'static str {
@@ -96,9 +100,7 @@ impl Arbiter for Junction {
                     note: "the unsigned junction: backing off".into(),
                     operations: vec![
                         Operation::Silence { instance },
-                        Operation::Load {
-                            action: "reverse.csa".into(),
-                        },
+                        Operation::load("reverse.csa"),
                     ],
                     completion: Completion::Unfinished,
                 },
@@ -117,9 +119,7 @@ impl Arbiter for Junction {
                         source: "junction".into(),
                         note: turn.note().into(),
                         operations: vec![
-                            Operation::Load {
-                                action: turn.action().into(),
-                            },
+                            Operation::load_with("maze.csa", turn.params()),
                             Operation::Stop { instance },
                         ],
                         completion: Completion::Finished,

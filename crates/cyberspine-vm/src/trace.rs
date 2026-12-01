@@ -1,6 +1,6 @@
 use std::io::{self, Write};
 
-use cyberspine_runtime::{Scheduler, TickRef};
+use cyberspine_runtime::{MuscleCommand, Scheduler, TickRef};
 
 /// One line per tick on stdout, in the image's muscle order.
 pub struct Trace {
@@ -74,7 +74,11 @@ fn write_row(out: &mut impl Write, tick: &TickRef<'_>) -> io::Result<()> {
     write!(out, "{}", tick.now)?;
     for command in tick.commands {
         match command {
-            Some(value) => write!(out, "\t{value}")?,
+            Some(MuscleCommand::F32(value)) => write!(out, "\t{value}")?,
+            Some(MuscleCommand::I32(value)) => write!(out, "\t{value}")?,
+            // `{:?}` for a string is quoted and escaped, which is the closest
+            // thing to a JSON value a TSV column can hold.
+            Some(MuscleCommand::Str(value)) => write!(out, "\t{value:?}")?,
             None => write!(out, "\t-")?,
         }
     }

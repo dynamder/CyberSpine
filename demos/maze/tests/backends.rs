@@ -10,7 +10,7 @@ use cyberspine_demo_maze::{
     render::{self, Charset, Style},
 };
 use cyberspine_demo_maze_world::{MazeBackend, rig};
-use cyberspine_runtime::{Backend, LoadError};
+use cyberspine_runtime::{Backend, LoadError, MuscleCommand};
 
 const STYLE: Style = Style {
     charset: Charset::Ascii,
@@ -73,7 +73,10 @@ fn commands(session: &Session) -> Vec<(u64, Vec<Option<u32>>)> {
                 tick.now,
                 tick.commands
                     .iter()
-                    .map(|command| (*command).map(f32::to_bits))
+                    .map(|command| match command {
+                        Some(MuscleCommand::F32(value)) => Some(value.to_bits()),
+                        _ => None,
+                    })
                     .collect(),
             )
         })
@@ -105,7 +108,10 @@ fn an_image_for_another_rig_never_reaches_a_remote_tick() {
     let address = serve_maze();
     let body = Body::external(&BackendSpec::Rpc(address)).expect("the remote body answers");
 
-    let swapped = MANIFEST.replace("\"forward\", \"backward\"", "\"backward\", \"forward\"");
+    let swapped = MANIFEST.replace(
+        "\"marker_red\", \"marker_blue\"",
+        "\"marker_blue\", \"marker_red\"",
+    );
     assert_ne!(swapped, MANIFEST);
 
     let error = match Session::open(SOURCE, &swapped, body) {

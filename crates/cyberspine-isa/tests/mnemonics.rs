@@ -17,7 +17,7 @@
 //!      mnemonic must start with that letter;
 //!   2. no register source but a register (`rd`) ⇒ that register's family;
 //!   3. no registers at all ⇒ the mnemonic must be one of the seven documented
-//!      exceptions.
+//!      exceptions, or carry the `S` family (a string-variable source).
 
 use cyberspine_isa::register::RegType;
 use cyberspine_isa::{OpCode, OperandParam, RegName};
@@ -73,9 +73,9 @@ fn mnemonic_prefix_names_the_family_the_instruction_reads() {
             }
             (None, Some(first)) => assert_prefix(op, first),
             (None, None) => assert!(
-                NO_PREFIX.contains(&op.mnemonic()),
-                "{} ({op:?}) reads no register but is not one of the documented \
-                 no-prefix instructions",
+                NO_PREFIX.contains(&op.mnemonic()) || op.mnemonic().starts_with('S'),
+                "{} ({op:?}) reads no register but is neither one of the documented \
+                 no-prefix instructions nor a string-family instruction",
                 op.mnemonic(),
             ),
         }

@@ -1,6 +1,8 @@
 {
-  "rig": { "name": "panic", "version": 1 },
-  "muscles": ["m0"],
+  "rig": { "name": "panic", "version": 2 },
+  "muscles": [
+    {"name": "m0", "type": "f32"}
+  ],
   "sensors_f": [],
   "sensors_i": []
 }

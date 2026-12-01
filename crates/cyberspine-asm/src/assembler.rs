@@ -6,14 +6,14 @@ pub mod text;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 
 use cyberspine_core::binfmt::image::{
-    FORMAT_VERSION, FixedHeader as ImageFixedHeader, ISA_VERSION, Image, SensorSource,
+    FORMAT_VERSION, FixedHeader as ImageFixedHeader, ISA_VERSION, Image, SensorSource, VarFlags,
 };
 use cyberspine_core::binfmt::reason::{MAX_REASON_LEN, SourceTemplate, TemplateError};
 use cyberspine_core::binfmt::{DebugInfo, DebugLabel, DebugLine};
 use cyberspine_core::isa::clock::{Hz, Seconds};
 use cyberspine_core::isa::jump::{jump_offset, jump_target};
-use cyberspine_core::isa::{ImmType, Insn, OpCode, RegName};
-use cyberspine_core::rig::{Name, Rig, RigError, is_reserved as is_reserved_name};
+use cyberspine_core::isa::{EXCITE_ID_LIMIT, ImmType, Insn, OpCode, RegName, string_excite};
+use cyberspine_core::rig::{MuscleType, Name, Rig, RigError, is_reserved as is_reserved_name};
 use cyberspine_diag::{Anchor, Diagnostic};
 use smol_str::SmolStr;
 use thiserror::Error;
@@ -21,7 +21,7 @@ use winnow::{Parser, combinator::trace, token::take_while};
 
 use diagnostic::PResult;
 pub use diagnostic::{AsmParseErrors, Location, ParseError, ParseErrorKind};
-use header::{AsmHeader, header as header_section};
+use header::{AsmHeader, VarDecl, VarInit, header as header_section};
 pub use lint::{Warning, WarningKind, lint};
 use text::{AsmInsn, AsmOperand, Located, TextItem, text as text_section};
 
@@ -127,7 +127,7 @@ pub enum ImageGenError {
     ReservedName { name: SmolStr, location: Location },
     #[error("the rig is not usable: {0}")]
     Rig(#[from] RigError),
-    #[error("FEXCITE target `{name}` is neither a muscle nor a group")]
+    #[error("`{name}` is not a muscle")]
     UnknownExciteTarget { name: SmolStr, location: Location },
     #[error("unknown float sensor `{name}`")]
     UnknownSensorF { name: SmolStr, location: Location },
@@ -137,16 +137,31 @@ pub enum ImageGenError {
     UnknownVarF { name: SmolStr, location: Location },
     #[error("unknown integer variable `{name}`")]
     UnknownVarI { name: SmolStr, location: Location },
-    #[error("group `{name}` is only legal as a FEXCITE target")]
-    GroupOutsideExcite { name: SmolStr, location: Location },
-    #[error("group `{group}` contains unknown muscle `{member}`")]
-    UnknownGroupMember {
-        group: SmolStr,
-        member: SmolStr,
+    #[error("unknown string variable `{name}`")]
+    UnknownStringVar { name: SmolStr, location: Location },
+    #[error("`{name}` is a list; write `{name}[index]`")]
+    ListIndexRequired { name: SmolStr, location: Location },
+    #[error("list `{name}` has {len} entries; index {index} is out of range")]
+    ListIndexOutOfRange {
+        name: SmolStr,
+        index: u32,
+        len: u32,
         location: Location,
     },
-    #[error("group `{name}` collides with a muscle name")]
-    GroupNameCollision { name: SmolStr, location: Location },
+    #[error("`{name}` is a {found:?} muscle, but {op:?} needs a {expected:?} one")]
+    MuscleTypeMismatch {
+        op: OpCode,
+        name: SmolStr,
+        expected: MuscleType,
+        found: MuscleType,
+        location: Location,
+    },
+    #[error("`{name}` is not a string variable")]
+    NotAStringVariable { name: SmolStr, location: Location },
+    #[error("the image declares {count} muscles; SEXCITE addresses at most {max}")]
+    TooManyMuscles { count: usize, max: u32 },
+    #[error("the image declares {count} string variables; SEXCITE addresses at most {max}")]
+    TooManyStringVars { count: usize, max: u32 },
     #[error("FEXCITE is still pending here; FLUSH is missing")]
     PendingNotFlushed {
         excite_pc: usize,
@@ -199,9 +214,11 @@ cyberspine_diag::codes! {
         Self::UnknownSensorI { .. } => "asm.name-not-in-rig",
         Self::UnknownVarF { .. } => "asm.name-not-in-rig",
         Self::UnknownVarI { .. } => "asm.name-not-in-rig",
-        Self::GroupOutsideExcite { .. } => "asm.name-not-in-rig",
-        Self::UnknownGroupMember { .. } => "asm.unknown-group-member",
-        Self::GroupNameCollision { .. } => "asm.duplicate-name",
+        Self::UnknownStringVar { .. } => "asm.name-not-in-rig",
+        Self::ListIndexRequired { .. } => "asm.bad-list",
+        Self::ListIndexOutOfRange { .. } => "asm.bad-list",
+        Self::MuscleTypeMismatch { .. } => "asm.muscle-type",
+        Self::NotAStringVariable { .. } => "asm.bad-operand",
         Self::PendingNotFlushed { .. } => "asm.pending-leak",
         Self::InvalidWait { .. } => "asm.bad-wait",
         Self::ZeroHz => "asm.bad-field",
@@ -210,6 +227,8 @@ cyberspine_diag::codes! {
         Self::InvalidReason { .. } => "asm.bad-reason",
         Self::ReasonTooLong { .. } => "asm.bad-reason",
         Self::TooManyInstructions => "asm.too-large",
+        Self::TooManyMuscles { .. } => "asm.too-large",
+        Self::TooManyStringVars { .. } => "asm.too-large",
         Self::LocationTooLarge { .. } => "asm.too-large",
         Self::Internal { .. } => "asm.internal",
     }
@@ -250,20 +269,24 @@ impl ImageGenError {
             | Self::UnknownSensorI { location, .. }
             | Self::UnknownVarF { location, .. }
             | Self::UnknownVarI { location, .. }
-            | Self::GroupOutsideExcite { location, .. }
+            | Self::UnknownStringVar { location, .. }
+            | Self::ListIndexRequired { location, .. }
+            | Self::ListIndexOutOfRange { location, .. }
+            | Self::MuscleTypeMismatch { location, .. }
+            | Self::NotAStringVariable { location, .. }
             | Self::PendingNotFlushed { location, .. }
             | Self::MissingReason { location }
             | Self::InvalidReason { location, .. }
             | Self::ReasonTooLong { location, .. }
             | Self::InvalidWait { location, .. }
             | Self::DuplicateName { location, .. }
-            | Self::ReservedName { location, .. }
-            | Self::UnknownGroupMember { location, .. }
-            | Self::GroupNameCollision { location, .. } => Some(*location),
+            | Self::ReservedName { location, .. } => Some(*location),
             Self::Rig(_)
             | Self::ZeroHz
             | Self::InvalidMaxWait
             | Self::TooManyInstructions
+            | Self::TooManyMuscles { .. }
+            | Self::TooManyStringVars { .. }
             | Self::LocationTooLarge { .. }
             | Self::Internal { .. } => None,
         }
@@ -290,8 +313,20 @@ fn generate(asm: &Asm, rig: &Rig, source: Option<&str>) -> Result<Image, ImageGe
     check_rig(rig)?;
 
     let symbols = Symbols::build(&asm.header, rig)?;
+    if symbols.image_muscles.len() > EXCITE_ID_LIMIT as usize {
+        return Err(ImageGenError::TooManyMuscles {
+            count: symbols.image_muscles.len(),
+            max: EXCITE_ID_LIMIT,
+        });
+    }
+    if symbols.image_vars_s.len() > EXCITE_ID_LIMIT as usize {
+        return Err(ImageGenError::TooManyStringVars {
+            count: symbols.image_vars_s.len(),
+            max: EXCITE_ID_LIMIT,
+        });
+    }
     let reasons = ReasonTable::build(&asm.text, &symbols)?;
-    let layout = layout(&asm.text, &symbols)?;
+    let layout = layout(&asm.text)?;
 
     let mut code = Vec::with_capacity(layout.code_len);
     let mut locations = Vec::with_capacity(layout.code_len);
@@ -338,8 +373,8 @@ fn generate(asm: &Asm, rig: &Rig, source: Option<&str>) -> Result<Image, ImageGe
         max_wait: max_wait(&asm.header)?,
         rig: rig.fingerprint(),
     };
-    for muscle in symbols.image_muscles {
-        image.push_muscle_only(&muscle);
+    for (muscle, ty) in symbols.image_muscles {
+        image.push_muscle_only(&muscle, ty);
     }
     for (sensor, source) in symbols.image_sensors_f {
         image.push_sensor_f(&sensor, source);
@@ -347,11 +382,14 @@ fn generate(asm: &Asm, rig: &Rig, source: Option<&str>) -> Result<Image, ImageGe
     for (sensor, source) in symbols.image_sensors_i {
         image.push_sensor_i(&sensor, source);
     }
-    for (var, init) in symbols.image_vars_f {
-        image.push_var_f(&var, init);
+    for (var, init, flags) in symbols.image_vars_f {
+        image.push_var_f(&var, init, flags);
     }
-    for (var, init) in symbols.image_vars_i {
-        image.push_var_i(&var, init);
+    for (var, init, flags) in symbols.image_vars_i {
+        image.push_var_i(&var, init, flags);
+    }
+    for (var, text, flags) in symbols.image_vars_s {
+        image.push_var_s(&var, &text, flags);
     }
     for reason in reasons.entries() {
         image.push_reason(reason);
@@ -425,6 +463,7 @@ impl ReasonTable {
                 .resolve_vars(
                     |name| symbols.vars_f.get(name).copied(),
                     |name| symbols.vars_i.get(name).copied(),
+                    |name| symbols.vars_s.get(name).copied(),
                 )
                 .map_err(|source| ImageGenError::InvalidReason { location, source })?
                 .canonical();
@@ -480,26 +519,39 @@ fn check_rig(rig: &Rig) -> Result<(), ImageGenError> {
     Ok(rig.validate()?)
 }
 
-/// The five name tables as name -> physical index, mirroring the on-disk order
+/// The name tables as name -> physical index, mirroring the on-disk order
 /// (`docs/binfmt.md` §3 / §6, `docs/asm.md` §3.3): `muscles` from the rig,
-/// `sensors_f` = read-backs ++ rig observables ++ `dt`,
-/// `sensors_i` = rig observables ++ `tick`, then the two var tables.
+/// `sensors_f` = f32 read-backs ++ rig observables ++ `dt`,
+/// `sensors_i` = i32 read-backs ++ rig observables ++ `tick`, then the three var
+/// tables.
 ///
 /// The `image_*` rows are the same tables in file order, as the argument lists the
 /// image builder wants: a row's name lives in the image's arena, so it cannot be
 /// built here as a finished table entry.
+///
+/// `lists` holds only the lists declared in the *source* (`.var_f xs[4]`); a rig
+/// sensor list is already expanded in the manifest, so `xs[2]` resolves by
+/// textual expansion and a bad index reports an unknown name.
 struct Symbols {
-    muscles: HashMap<SmolStr, u32>,
+    muscles: HashMap<SmolStr, MuscleRef>,
     sensors_f: HashMap<SmolStr, u32>,
     sensors_i: HashMap<SmolStr, u32>,
     vars_f: HashMap<SmolStr, u32>,
     vars_i: HashMap<SmolStr, u32>,
-    groups: HashMap<SmolStr, Vec<u32>>,
-    image_muscles: Vec<Name>,
+    vars_s: HashMap<SmolStr, u32>,
+    lists: HashMap<SmolStr, u32>,
+    image_muscles: Vec<(Name, MuscleType)>,
     image_sensors_f: Vec<(Name, SensorSource)>,
     image_sensors_i: Vec<(Name, SensorSource)>,
-    image_vars_f: Vec<(Name, f32)>,
-    image_vars_i: Vec<(Name, i32)>,
+    image_vars_f: Vec<(Name, f32, VarFlags)>,
+    image_vars_i: Vec<(Name, i32, VarFlags)>,
+    image_vars_s: Vec<(Name, String, VarFlags)>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct MuscleRef {
+    index: u32,
+    ty: MuscleType,
 }
 
 impl Symbols {
@@ -509,52 +561,45 @@ impl Symbols {
         let mut sensors_i = HashMap::new();
         let mut vars_f = HashMap::new();
         let mut vars_i = HashMap::new();
-        let mut groups = HashMap::new();
+        let mut vars_s = HashMap::new();
+        let mut lists = HashMap::new();
+        let mut declared_vars: HashMap<SmolStr, Location> = HashMap::new();
 
         let mut image_muscles = Vec::new();
         let mut image_sensors_f = Vec::new();
         let mut image_sensors_i = Vec::new();
         let mut image_vars_f = Vec::new();
         let mut image_vars_i = Vec::new();
+        let mut image_vars_s = Vec::new();
 
-        for (index, name) in rig.muscles.iter().enumerate() {
+        let mut f_rank = 0u32;
+        let mut i_rank = 0u32;
+        for (index, muscle) in rig.muscles.iter().enumerate() {
             let index = index as u32;
-            let key = SmolStr::new(name.as_str());
-            muscles.insert(key.clone(), index);
-            // binfmt.md §6.2: every muscle is its own read-back float sensor, at the same index.
-            sensors_f.insert(key, index);
-            image_muscles.push(name.clone());
-            image_sensors_f.push((name.clone(), SensorSource::Muscle));
-        }
-
-        for declared in &header.muscle_groups {
-            let group = &declared.item;
-            check_declarable(&group.name, declared.location)?;
-            if muscles.contains_key(&group.name) {
-                return Err(ImageGenError::GroupNameCollision {
-                    name: group.name.clone(),
-                    location: declared.location,
-                });
+            let key = SmolStr::new(muscle.name.as_str());
+            muscles.insert(
+                key.clone(),
+                MuscleRef {
+                    index,
+                    ty: muscle.ty,
+                },
+            );
+            // binfmt.md §6.2: an f32/i32 muscle is its own read-back, at the
+            // rank of its type's table; a string muscle has no read-back.
+            match muscle.ty {
+                MuscleType::F32 => {
+                    sensors_f.insert(key, f_rank);
+                    image_sensors_f.push((muscle.name.clone(), SensorSource::Muscle));
+                    f_rank += 1;
+                }
+                MuscleType::I32 => {
+                    sensors_i.insert(key, i_rank);
+                    image_sensors_i.push((muscle.name.clone(), SensorSource::Muscle));
+                    i_rank += 1;
+                }
+                MuscleType::String => {}
             }
-            if groups.contains_key(&group.name) {
-                return Err(ImageGenError::DuplicateName {
-                    name: group.name.clone(),
-                    location: declared.location,
-                });
-            }
-            let mut members = Vec::with_capacity(group.members.len());
-            for member in &group.members {
-                let index =
-                    *muscles
-                        .get(member)
-                        .ok_or_else(|| ImageGenError::UnknownGroupMember {
-                            group: group.name.clone(),
-                            member: member.clone(),
-                            location: declared.location,
-                        })?;
-                members.push(index);
-            }
-            groups.insert(group.name.clone(), members);
+            image_muscles.push((muscle.name.clone(), muscle.ty));
         }
 
         let sensor_f_base = image_sensors_f.len() as u32;
@@ -565,43 +610,45 @@ impl Symbols {
         sensors_f.insert(SmolStr::new("dt"), image_sensors_f.len() as u32);
         image_sensors_f.push((builtin("dt"), SensorSource::BuiltinDt));
 
-        for (index, name) in rig.sensors_i.iter().enumerate() {
-            sensors_i.insert(SmolStr::new(name.as_str()), index as u32);
+        let sensor_i_base = image_sensors_i.len() as u32;
+        for (offset, name) in rig.sensors_i.iter().enumerate() {
+            sensors_i.insert(SmolStr::new(name.as_str()), sensor_i_base + offset as u32);
             image_sensors_i.push((name.clone(), SensorSource::Backend));
         }
         sensors_i.insert(SmolStr::new("tick"), image_sensors_i.len() as u32);
         image_sensors_i.push((builtin("tick"), SensorSource::BuiltinTick));
 
-        for (index, declared) in header.vars_f.iter().enumerate() {
-            let (name, init) = &declared.item;
-            check_declarable(name, declared.location)?;
-            if vars_f.contains_key(name) {
-                return Err(ImageGenError::DuplicateName {
-                    name: name.clone(),
-                    location: declared.location,
-                });
+        for declared in &header.vars_f {
+            check_declarable(&declared.item.name, declared.location)?;
+            for element in elements(&declared.item, declared.location, &mut lists)? {
+                declare(&mut declared_vars, &element, declared.location)?;
+                let index = image_vars_f.len() as u32;
+                vars_f.insert(element.clone(), index);
+                let (value, flags) = float_value(&declared.item.init);
+                image_vars_f.push((name_of(&element), value, flags));
             }
-            vars_f.insert(name.clone(), index as u32);
-            image_vars_f.push((
-                Name::new(name.as_str()).expect("the ident parser only produces identifiers"),
-                *init,
-            ));
         }
 
-        for (index, declared) in header.vars_i.iter().enumerate() {
-            let (name, init) = &declared.item;
-            check_declarable(name, declared.location)?;
-            if vars_i.contains_key(name) {
-                return Err(ImageGenError::DuplicateName {
-                    name: name.clone(),
-                    location: declared.location,
-                });
+        for declared in &header.vars_i {
+            check_declarable(&declared.item.name, declared.location)?;
+            for element in elements(&declared.item, declared.location, &mut lists)? {
+                declare(&mut declared_vars, &element, declared.location)?;
+                let index = image_vars_i.len() as u32;
+                vars_i.insert(element.clone(), index);
+                let (value, flags) = int_value(&declared.item.init);
+                image_vars_i.push((name_of(&element), value, flags));
             }
-            vars_i.insert(name.clone(), index as u32);
-            image_vars_i.push((
-                Name::new(name.as_str()).expect("the ident parser only produces identifiers"),
-                *init,
-            ));
+        }
+
+        for declared in &header.vars_s {
+            check_declarable(&declared.item.name, declared.location)?;
+            for element in elements(&declared.item, declared.location, &mut lists)? {
+                declare(&mut declared_vars, &element, declared.location)?;
+                let index = image_vars_s.len() as u32;
+                vars_s.insert(element.clone(), index);
+                let (value, flags) = string_value(&declared.item.init);
+                image_vars_s.push((name_of(&element), value.to_owned(), flags));
+            }
         }
 
         Ok(Self {
@@ -610,13 +657,80 @@ impl Symbols {
             sensors_i,
             vars_f,
             vars_i,
-            groups,
+            vars_s,
+            lists,
             image_muscles,
             image_sensors_f,
             image_sensors_i,
             image_vars_f,
             image_vars_i,
+            image_vars_s,
         })
+    }
+}
+
+fn name_of(text: &SmolStr) -> Name {
+    Name::new(text).expect("the ident parser only produces identifiers")
+}
+
+/// Expand one declaration into its element names.
+///
+/// A plain declaration is itself; `xs[3]` is `xs_0..xs_2`. `lists` is what lets
+/// a later `xs[1]` be checked for range instead of reported as an unknown name.
+fn elements<T>(
+    declared: &VarDecl<T>,
+    location: Location,
+    lists: &mut HashMap<SmolStr, u32>,
+) -> Result<Vec<SmolStr>, ImageGenError> {
+    let Some(len) = declared.len else {
+        return Ok(vec![declared.name.clone()]);
+    };
+    if lists.insert(declared.name.clone(), len).is_some() {
+        return Err(ImageGenError::DuplicateName {
+            name: declared.name.clone(),
+            location,
+        });
+    }
+    Ok((0..len)
+        .map(|index| SmolStr::new(format!("{}_{index}", declared.name)))
+        .collect())
+}
+
+fn declare(
+    declared: &mut HashMap<SmolStr, Location>,
+    name: &SmolStr,
+    location: Location,
+) -> Result<(), ImageGenError> {
+    if declared.insert(name.clone(), location).is_some() {
+        return Err(ImageGenError::DuplicateName {
+            name: name.clone(),
+            location,
+        });
+    }
+    Ok(())
+}
+
+fn float_value(init: &VarInit<f32>) -> (f32, VarFlags) {
+    match init {
+        VarInit::Value(value) => (*value, VarFlags::NONE),
+        VarInit::RequiredInput => (0.0, VarFlags::INPUT),
+        VarInit::DefaultedInput(value) => (*value, VarFlags::defaulted_input()),
+    }
+}
+
+fn int_value(init: &VarInit<i32>) -> (i32, VarFlags) {
+    match init {
+        VarInit::Value(value) => (*value, VarFlags::NONE),
+        VarInit::RequiredInput => (0, VarFlags::INPUT),
+        VarInit::DefaultedInput(value) => (*value, VarFlags::defaulted_input()),
+    }
+}
+
+fn string_value(init: &VarInit<SmolStr>) -> (&str, VarFlags) {
+    match init {
+        VarInit::Value(value) => (value.as_str(), VarFlags::NONE),
+        VarInit::RequiredInput => ("", VarFlags::INPUT),
+        VarInit::DefaultedInput(value) => (value.as_str(), VarFlags::defaulted_input()),
     }
 }
 
@@ -636,19 +750,16 @@ fn check_declarable(name: &SmolStr, location: Location) -> Result<(), ImageGenEr
     }
 }
 
-/// One source instruction together with everything the second pass needs:
-/// where it starts in the code, and (for `FEXCITE`) the muscles it expands to.
+/// One source instruction together with where it starts in the code.
 struct Emission<'a> {
     insn: &'a AsmInsn,
     location: Location,
     start_pc: usize,
-    /// `None` for every instruction except `FEXCITE`; `Some` has one muscle
-    /// index per emitted instruction, so a group can yield N instructions.
-    targets: Option<Vec<u32>>,
 }
 
 /// First pass (`docs/asm.md` §5): labels point at the instruction that follows
-/// them, and a `group` FEXCITE is expanded once into `Emission::targets`.
+/// them. Every source instruction is exactly one emitted instruction now that
+/// `.group` is gone.
 struct Layout<'a> {
     labels: BTreeMap<SmolStr, (usize, Location)>,
     emissions: Vec<Emission<'a>>,
@@ -656,10 +767,7 @@ struct Layout<'a> {
     code_len: usize,
 }
 
-fn layout<'a>(
-    items: &'a [Located<TextItem>],
-    symbols: &Symbols,
-) -> Result<Layout<'a>, ImageGenError> {
+fn layout<'a>(items: &'a [Located<TextItem>]) -> Result<Layout<'a>, ImageGenError> {
     let mut labels = BTreeMap::new();
     let mut emissions = Vec::new();
     let mut pc = 0usize;
@@ -676,23 +784,12 @@ fn layout<'a>(
                 }
             }
             TextItem::Insn(insn) => {
-                let targets = if insn.op == OpCode::Fexcite {
-                    Some(excite_targets(
-                        excite_name(insn, location)?,
-                        location,
-                        symbols,
-                    )?)
-                } else {
-                    None
-                };
-                let count = targets.as_ref().map_or(1, Vec::len);
                 emissions.push(Emission {
                     insn,
                     location,
                     start_pc: pc,
-                    targets,
                 });
-                pc += count;
+                pc += 1;
             }
         }
     }
@@ -704,8 +801,7 @@ fn layout<'a>(
     })
 }
 
-/// Second pass: yield one `Insn` per emitted instruction. A `FEXCITE group`
-/// becomes N items that share the same source register (`docs/asm.md` §4.2).
+/// Second pass: one `Insn` per emission.
 ///
 /// `start_pc` is fixed by the layout pass, so this needs no mutable code buffer
 /// and no running counter: `pc`, and therefore the jump offset, is known before
@@ -715,48 +811,16 @@ fn emit<'a, 'i>(
     symbols: &'a Symbols,
     reasons: &'a ReasonTable,
 ) -> impl Iterator<Item = Result<(Insn, Location), ImageGenError>> + 'a {
-    layout.emissions.iter().flat_map(move |emission| {
-        let count = emission.targets.as_ref().map_or(1, Vec::len);
-        (0..count).map(move |offset| {
-            let excite_index = emission.targets.as_ref().map(|targets| targets[offset]);
-            emit_insn(
-                emission.insn,
-                emission.location,
-                emission.start_pc + offset,
-                &layout.labels,
-                symbols,
-                reasons,
-                excite_index,
-            )
-            .map(|insn| (insn, emission.location))
-        })
-    })
-}
-
-fn excite_name(insn: &AsmInsn, location: Location) -> Result<&SmolStr, ImageGenError> {
-    match insn.operands.first() {
-        Some(AsmOperand::Index(name)) => Ok(name),
-        _ => Err(ImageGenError::MissingIndexOperand {
-            op: insn.op,
-            location,
-        }),
-    }
-}
-
-fn excite_targets(
-    name: &SmolStr,
-    location: Location,
-    symbols: &Symbols,
-) -> Result<Vec<u32>, ImageGenError> {
-    if let Some(members) = symbols.groups.get(name) {
-        return Ok(members.clone());
-    }
-    if let Some(&muscle) = symbols.muscles.get(name) {
-        return Ok(vec![muscle]);
-    }
-    Err(ImageGenError::UnknownExciteTarget {
-        name: name.clone(),
-        location,
+    layout.emissions.iter().map(move |emission| {
+        emit_insn(
+            emission.insn,
+            emission.location,
+            emission.start_pc,
+            &layout.labels,
+            symbols,
+            reasons,
+        )
+        .map(|insn| (insn, emission.location))
     })
 }
 
@@ -767,7 +831,6 @@ fn emit_insn(
     labels: &BTreeMap<SmolStr, (usize, Location)>,
     symbols: &Symbols,
     reasons: &ReasonTable,
-    excite_index: Option<u32>,
 ) -> Result<Insn, ImageGenError> {
     let mut insn = Insn::new(asm.op);
 
@@ -783,10 +846,20 @@ fn emit_insn(
             AsmOperand::ImmI32(value) => insn.imm = *value as u32,
             AsmOperand::ImmNone => {}
             AsmOperand::Index(name) => {
-                insn.imm = match excite_index {
-                    Some(index) => index,
-                    None => resolve_index(asm.op, name, location, symbols)?,
+                insn.imm = match asm.op {
+                    OpCode::Fexcite | OpCode::Iexcite | OpCode::Sexcite => {
+                        resolve_muscle(asm.op, name, location, symbols)?
+                    }
+                    _ => resolve_index(asm.op, name, location, symbols)?,
                 };
+            }
+            // The string operand is the second half of `SEXCITE`'s packed
+            // immediate; the muscle half is already in `insn.imm`.
+            AsmOperand::StrVar(name) => {
+                let var = resolve_string_var(name, location, symbols)?;
+                let muscle = u16::try_from(insn.imm)
+                    .expect("the muscle count is capped below 2^16 by the caller");
+                insn.imm = string_excite(muscle, var);
             }
             AsmOperand::Target(name) => {
                 let (target, _) =
@@ -807,38 +880,94 @@ fn emit_insn(
     Ok(insn)
 }
 
+fn expected_muscle(op: OpCode) -> MuscleType {
+    match op {
+        OpCode::Fexcite => MuscleType::F32,
+        OpCode::Iexcite => MuscleType::I32,
+        OpCode::Sexcite => MuscleType::String,
+        _ => unreachable!("only the three excite opcodes reach this"),
+    }
+}
+
+fn resolve_muscle(
+    op: OpCode,
+    name: &SmolStr,
+    location: Location,
+    symbols: &Symbols,
+) -> Result<u32, ImageGenError> {
+    let expanded = expand_ref(name, location, symbols)?;
+    let muscle =
+        symbols
+            .muscles
+            .get(&expanded)
+            .ok_or_else(|| ImageGenError::UnknownExciteTarget {
+                name: expanded.clone(),
+                location,
+            })?;
+    let expected = expected_muscle(op);
+    if muscle.ty != expected {
+        return Err(ImageGenError::MuscleTypeMismatch {
+            op,
+            name: expanded,
+            expected,
+            found: muscle.ty,
+            location,
+        });
+    }
+    Ok(muscle.index)
+}
+
+fn resolve_string_var(
+    name: &SmolStr,
+    location: Location,
+    symbols: &Symbols,
+) -> Result<u16, ImageGenError> {
+    let expanded = expand_ref(name, location, symbols)?;
+    let index =
+        symbols
+            .vars_s
+            .get(&expanded)
+            .copied()
+            .ok_or_else(|| ImageGenError::UnknownStringVar {
+                name: expanded.clone(),
+                location,
+            })?;
+    Ok(u16::try_from(index).expect("the string-variable count is capped below 2^16"))
+}
+
 fn resolve_index(
     op: OpCode,
     name: &SmolStr,
     location: Location,
     symbols: &Symbols,
 ) -> Result<u32, ImageGenError> {
+    let expanded = expand_ref(name, location, symbols)?;
     let (table, unknown) = match op {
         OpCode::Fsense => (
             &symbols.sensors_f,
             ImageGenError::UnknownSensorF {
-                name: name.clone(),
+                name: expanded.clone(),
                 location,
             },
         ),
         OpCode::Isense => (
             &symbols.sensors_i,
             ImageGenError::UnknownSensorI {
-                name: name.clone(),
+                name: expanded.clone(),
                 location,
             },
         ),
         OpCode::Fvget | OpCode::Fvset => (
             &symbols.vars_f,
             ImageGenError::UnknownVarF {
-                name: name.clone(),
+                name: expanded.clone(),
                 location,
             },
         ),
         OpCode::Ivget | OpCode::Ivset => (
             &symbols.vars_i,
             ImageGenError::UnknownVarI {
-                name: name.clone(),
+                name: expanded.clone(),
                 location,
             },
         ),
@@ -849,16 +978,52 @@ fn resolve_index(
         }
     };
 
-    if let Some(&index) = table.get(name) {
-        return Ok(index);
-    }
-    if symbols.groups.contains_key(name) {
-        return Err(ImageGenError::GroupOutsideExcite {
-            name: name.clone(),
+    table.get(&expanded).copied().ok_or(unknown)
+}
+
+/// Turn a source reference into the flat name it addresses.
+///
+/// `xs[2]` is `xs_2`. A source-declared list also carries its length, so an
+/// out-of-range index is a precise error; a rig sensor list is expanded in the
+/// manifest, so a bad index falls through to "unknown name".
+fn expand_ref(
+    name: &SmolStr,
+    location: Location,
+    symbols: &Symbols,
+) -> Result<SmolStr, ImageGenError> {
+    let Some((base, index)) = split_ref(name) else {
+        if symbols.lists.contains_key(name) {
+            return Err(ImageGenError::ListIndexRequired {
+                name: name.clone(),
+                location,
+            });
+        }
+        return Ok(name.clone());
+    };
+    if let Some(&len) = symbols.lists.get(base)
+        && index >= len
+    {
+        return Err(ImageGenError::ListIndexOutOfRange {
+            name: SmolStr::new(base),
+            index,
+            len,
             location,
         });
     }
-    Err(unknown)
+    Ok(SmolStr::new(format!("{base}_{index}")))
+}
+
+fn split_ref(text: &str) -> Option<(&str, u32)> {
+    let open = text.find('[')?;
+    let inner = text.get(open + 1..text.len().checked_sub(1)?)?;
+    if inner.is_empty() || !inner.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    let base = &text[..open];
+    if base.is_empty() {
+        return None;
+    }
+    Some((base, inner.parse().ok()?))
 }
 
 /// Append the implicit `HALT` (§5) when the source does not end in one.
@@ -977,7 +1142,7 @@ fn check_pending(code: &[Insn], locations: &[Location]) -> Result<(), ImageGenEr
         }
 
         let after = match insn.op {
-            OpCode::Fexcite => PendingState::Set(pc),
+            OpCode::Fexcite | OpCode::Iexcite | OpCode::Sexcite => PendingState::Set(pc),
             OpCode::Flush => PendingState::Clear,
             _ => state,
         };

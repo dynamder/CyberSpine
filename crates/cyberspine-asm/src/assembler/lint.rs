@@ -7,7 +7,6 @@
 //! belongs to `cyberspine-report`, so a warning and an error reach a terminal
 //! through exactly one path.
 
-use cyberspine_core::isa::OpCode;
 use cyberspine_diag::Diagnostic;
 use smol_str::SmolStr;
 
@@ -30,8 +29,6 @@ pub struct Warning {
 pub enum WarningKind {
     #[error("label `{0}` is never a jump target")]
     UnusedLabel(SmolStr),
-    #[error("group `{0}` has a single member; name the muscle directly")]
-    SingleMemberGroup(SmolStr),
 }
 
 /// `level: line:column: kind`, the same shape [`ParseError`](super::ParseError)
@@ -49,7 +46,6 @@ impl std::fmt::Display for Warning {
 cyberspine_diag::codes! {
     WarningKind: Warning {
         Self::UnusedLabel(_) => "asm.unused-label",
-        Self::SingleMemberGroup(_) => "asm.single-member-group",
     }
 }
 
@@ -67,15 +63,6 @@ impl Warning {
 pub fn lint(asm: &Asm) -> Vec<Warning> {
     let mut labels: Vec<(&SmolStr, Location)> = Vec::new();
     let mut targeted: Vec<&str> = Vec::new();
-    let mut groups: Vec<(&str, usize)> = asm
-        .header
-        .muscle_groups
-        .iter()
-        .map(|declared| {
-            let group = &declared.item;
-            (group.name.as_str(), group.members.len())
-        })
-        .collect();
     let mut warnings = Vec::new();
 
     for located in &asm.text {
@@ -83,20 +70,8 @@ pub fn lint(asm: &Asm) -> Vec<Warning> {
             TextItem::Label(name) => labels.push((name, located.location)),
             TextItem::Insn(insn) => {
                 for operand in &insn.operands {
-                    match operand {
-                        AsmOperand::Target(name) => targeted.push(name.as_str()),
-                        AsmOperand::Index(name) if insn.op == OpCode::Fexcite => {
-                            if let Some((_, members)) =
-                                groups.iter().find(|(group, _)| *group == name.as_str())
-                                && *members == 1
-                            {
-                                warnings.push(Warning {
-                                    location: located.location,
-                                    kind: WarningKind::SingleMemberGroup(name.clone()),
-                                });
-                            }
-                        }
-                        _ => {}
+                    if let AsmOperand::Target(name) = operand {
+                        targeted.push(name.as_str());
                     }
                 }
             }
@@ -112,7 +87,6 @@ pub fn lint(asm: &Asm) -> Vec<Warning> {
         }
     }
 
-    groups.clear();
     warnings.sort_by_key(|warning| (warning.location.line, warning.location.column));
     warnings
 }

@@ -13,7 +13,7 @@
 //! expression. Arithmetic belongs in the program, before the `INTR`.
 //!
 //! ```text
-//! {f12}  {i3}  {vf:phase}  {vi:state}  {f3:.2}  {{  }}
+//! {f12}  {i3}  {vf:phase}  {vi:state}  {vs:item}  {f3:.2}  {{  }}
 //! ```
 
 use alloc::format;
@@ -22,9 +22,11 @@ use alloc::vec::Vec;
 
 /// The longest reason template the format accepts, in bytes.
 ///
-/// A rendered reason is bounded by this plus a handful of formatted values per
-/// placeholder, so it always fits one arbiter event frame (`docs/backend.md`
-/// caps a frame at 1 MiB).
+/// A rendered reason is bounded by this plus the values it interpolates — each
+/// string variable by its own
+/// [`MAX_VAR_TEXT_LEN`](crate::image::MAX_VAR_TEXT_LEN) — so an ordinary
+/// template stays inside one arbiter event frame (`docs/backend.md` caps a frame
+/// at 1 MiB).
 pub const MAX_REASON_LEN: usize = 4096;
 
 /// A template in the form a source file writes: variables by name.
@@ -54,6 +56,7 @@ enum Value<Var> {
     I(u8),
     Vf(Var),
     Vi(Var),
+    Vs(Var),
 }
 
 /// Everything a template can get wrong.
@@ -78,7 +81,7 @@ pub enum TemplateError {
     #[error("precision `{text}` is not in 0..=9")]
     BadPrecision { text: String },
     #[error("precision is only defined for floating-point values")]
-    PrecisionOnInteger,
+    PrecisionOnNonFloat,
     #[error("a stored template names variables by index, not `{name}`")]
     NameInStored { name: String },
     #[error("a source template names variables, not index `{text}`")]
@@ -91,14 +94,16 @@ pub enum TemplateError {
 
 /// What the host reads out of one frozen instance to render a template.
 ///
-/// `vf` / `vi` return `None` when the index is out of range. A verified image
-/// cannot contain such an index (the loader checks every template), so the
+/// `vf` / `vi` / `vs` return `None` when the index is out of range. A verified
+/// image cannot contain such an index (the loader checks every template), so the
 /// renderer treats `None` as a diagnostic rather than as a state of its own.
 pub trait ReasonView {
     fn f(&self, reg: u8) -> f32;
     fn i(&self, reg: u8) -> i32;
     fn vf(&self, var: u32) -> Option<f32>;
     fn vi(&self, var: u32) -> Option<i32>;
+    /// A string variable, borrowed from the instance for the length of the render.
+    fn vs(&self, var: u32) -> Option<&str>;
 }
 
 impl Template<String> {
@@ -121,6 +126,7 @@ impl Template<String> {
         self,
         var_f: impl Fn(&str) -> Option<u32>,
         var_i: impl Fn(&str) -> Option<u32>,
+        var_s: impl Fn(&str) -> Option<u32>,
     ) -> Result<StoredTemplate, TemplateError> {
         let mut segments = Vec::with_capacity(self.segments.len());
         for segment in self.segments {
@@ -135,6 +141,9 @@ impl Template<String> {
                         }
                         Value::Vi(name) => {
                             Value::Vi(var_i(&name).ok_or(TemplateError::UnknownVar { name })?)
+                        }
+                        Value::Vs(name) => {
+                            Value::Vs(var_s(&name).ok_or(TemplateError::UnknownVar { name })?)
                         }
                     },
                     precision,
@@ -152,11 +161,11 @@ impl Template<u32> {
     /// [`TemplateError::NameInStored`], an index past its table is
     /// [`TemplateError::StoredVarIndexOutOfRange`]. The result is therefore a
     /// template the renderer cannot find out of range.
-    pub fn parse(text: &str, var_f: u32, var_i: u32) -> Result<Self, TemplateError> {
+    pub fn parse(text: &str, var_f: u32, var_i: u32, var_s: u32) -> Result<Self, TemplateError> {
         let template = Self {
             segments: parse_segments(text, parse_stored_var)?,
         };
-        template.check_indices(var_f, var_i)?;
+        template.check_indices(var_f, var_i, var_s)?;
         Ok(template)
     }
 
@@ -181,6 +190,7 @@ impl Template<u32> {
                         Value::I(reg) => out.push_str(&format!("i{reg}")),
                         Value::Vf(var) => out.push_str(&format!("vf:{var}")),
                         Value::Vi(var) => out.push_str(&format!("vi:{var}")),
+                        Value::Vs(var) => out.push_str(&format!("vs:{var}")),
                     }
                     if let Some(precision) = precision {
                         out.push_str(&format!(":.{precision}"));
@@ -213,31 +223,32 @@ impl Template<u32> {
                         Some(value) => out.push_str(&format!("{value}")),
                         None => out.push_str("<missing>"),
                     },
+                    Value::Vs(var) => match view.vs(*var) {
+                        Some(value) => out.push_str(value),
+                        None => out.push_str("<missing>"),
+                    },
                 },
             }
         }
         out
     }
 
-    fn check_indices(&self, var_f: u32, var_i: u32) -> Result<(), TemplateError> {
+    fn check_indices(&self, var_f: u32, var_i: u32, var_s: u32) -> Result<(), TemplateError> {
         for segment in &self.segments {
             let Segment::Value { value, .. } = segment else {
                 continue;
             };
-            match value {
-                Value::Vf(var) if *var >= var_f => {
-                    return Err(TemplateError::StoredVarIndexOutOfRange {
-                        index: *var,
-                        count: var_f,
-                    });
-                }
-                Value::Vi(var) if *var >= var_i => {
-                    return Err(TemplateError::StoredVarIndexOutOfRange {
-                        index: *var,
-                        count: var_i,
-                    });
-                }
-                _ => {}
+            let (index, count) = match value {
+                Value::Vf(var) => (var, var_f),
+                Value::Vi(var) => (var, var_i),
+                Value::Vs(var) => (var, var_s),
+                _ => continue,
+            };
+            if *index >= count {
+                return Err(TemplateError::StoredVarIndexOutOfRange {
+                    index: *index,
+                    count,
+                });
             }
         }
         Ok(())
@@ -313,6 +324,8 @@ fn parse_placeholder<Var>(
         Value::Vf(parse_var(rest)?)
     } else if let Some(rest) = head.strip_prefix("vi:") {
         Value::Vi(parse_var(rest)?)
+    } else if let Some(rest) = head.strip_prefix("vs:") {
+        Value::Vs(parse_var(rest)?)
     } else if let Some(rest) = head.strip_prefix('f') {
         Value::F(parse_reg(rest)?)
     } else if let Some(rest) = head.strip_prefix('i') {
@@ -323,8 +336,8 @@ fn parse_placeholder<Var>(
         });
     };
 
-    if precision.is_some() && matches!(value, Value::I(_) | Value::Vi(_)) {
-        return Err(TemplateError::PrecisionOnInteger);
+    if precision.is_some() && matches!(value, Value::I(_) | Value::Vi(_) | Value::Vs(_)) {
+        return Err(TemplateError::PrecisionOnNonFloat);
     }
 
     Ok(Segment::Value { value, precision })
@@ -414,9 +427,11 @@ fn push_float(out: &mut String, value: f32, precision: Option<u8>) {
 mod tests {
     use super::*;
 
+    #[derive(Default)]
     struct View {
         vf: Option<f32>,
         vi: Option<i32>,
+        vs: Option<String>,
     }
 
     impl ReasonView for View {
@@ -435,39 +450,92 @@ mod tests {
         fn vi(&self, _var: u32) -> Option<i32> {
             self.vi
         }
+
+        fn vs(&self, _var: u32) -> Option<&str> {
+            self.vs.as_deref()
+        }
     }
 
     #[test]
     fn a_missing_variable_renders_missing_instead_of_panicking() {
-        let template = StoredTemplate::parse("{vf:0}/{vi:1}", 2, 2).expect("a stored template");
+        let template =
+            StoredTemplate::parse("{vf:0}/{vi:1}/{vs:2}", 2, 2, 3).expect("a stored template");
 
         assert_eq!(
-            template.render(&View { vf: None, vi: None }),
-            "<missing>/<missing>"
+            template.render(&View::default()),
+            "<missing>/<missing>/<missing>"
         );
     }
 
     #[test]
     fn a_stored_template_must_not_name_a_variable() {
         assert_eq!(
-            StoredTemplate::parse("{vf:phase}", 0, 0),
+            StoredTemplate::parse("{vf:phase}", 0, 0, 0),
             Err(TemplateError::NameInStored {
                 name: "phase".to_string()
             }),
             "the assembler rewrites names to indices before the host sees a template"
         );
+        assert_eq!(
+            StoredTemplate::parse("{vs:item}", 0, 0, 0),
+            Err(TemplateError::NameInStored {
+                name: "item".to_string()
+            })
+        );
     }
 
     #[test]
     fn a_precision_applies_to_the_rendered_value() {
-        let template = StoredTemplate::parse("{vf:0:.1}", 1, 0).expect("a stored template");
+        let template = StoredTemplate::parse("{vf:0:.1}", 1, 0, 0).expect("a stored template");
 
         assert_eq!(
             template.render(&View {
                 vf: Some(1.25),
-                vi: None
+                ..View::default()
             }),
             "1.2"
         );
+    }
+
+    #[test]
+    fn a_string_variable_renders_its_text() {
+        let template =
+            StoredTemplate::parse("use {vs:0} in slot {vi:0}", 0, 1, 1).expect("a stored template");
+
+        assert_eq!(
+            template.render(&View {
+                vi: Some(3),
+                vs: Some("sword".to_string()),
+                ..View::default()
+            }),
+            "use sword in slot 3"
+        );
+        assert_eq!(template.canonical(), "use {vs:0} in slot {vi:0}");
+    }
+
+    #[test]
+    fn a_string_index_is_checked_against_its_own_table() {
+        assert_eq!(
+            StoredTemplate::parse("{vs:1}", 4, 4, 1),
+            Err(TemplateError::StoredVarIndexOutOfRange { index: 1, count: 1 }),
+            "the string table is smaller than the numeric ones, and that is the count that matters"
+        );
+    }
+
+    #[test]
+    fn a_precision_is_not_defined_for_a_string() {
+        assert_eq!(
+            StoredTemplate::parse("{vs:0:.1}", 0, 0, 1),
+            Err(TemplateError::PrecisionOnNonFloat)
+        );
+    }
+
+    #[test]
+    fn a_source_template_resolves_string_names_to_their_own_table() {
+        let stored = SourceTemplate::parse("{vs:item}")
+            .expect("a source template")
+            .resolve_vars(|_| None, |_| None, |name| (name == "item").then_some(2))
+            .expect("`item` is a string variable");
+        assert_eq!(stored.canonical(), "{vs:2}");
     }
 }

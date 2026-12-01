@@ -1,6 +1,11 @@
 {
-  "rig": { "name": "maze-runner", "version": 2 },
-  "muscles": ["forward", "backward", "turn_left", "turn_right"],
+  "rig": { "name": "maze-runner", "version": 3 },
+  "muscles": [
+    {"name": "forward", "type": "f32"},
+    {"name": "backward", "type": "f32"},
+    {"name": "turn_left", "type": "f32"},
+    {"name": "turn_right", "type": "f32"}
+  ],
   "sensors_f": ["marker_red", "marker_blue", "at_goal", "wall_ahead"],
   "sensors_i": ["x", "y", "heading", "moves", "turns", "bumps"]
 }

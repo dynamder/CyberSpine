@@ -18,7 +18,7 @@ use core::mem::size_of;
 
 use cyberspine_isa::clock::{Hz, Seconds};
 use cyberspine_isa::{Insn, OpCode};
-use cyberspine_rig::{Fingerprint, Name};
+use cyberspine_rig::{Fingerprint, MuscleType, Name};
 
 use crate::debug::{self, DebugInfo};
 
@@ -132,19 +132,15 @@ pub const MIN_FILE_LEN: usize = HEADER_LEN + INSN_LEN + HASH_LEN;
 /// change is the same format. Only the major is a gate; see C2 in `load.rs` for
 /// why a minor is not.
 ///
-/// The split is `5/5/6` because the three fields are not equally busy: a major
-/// bump is rare enough that 32 of them outlive any of us, while a patch bump is
-/// the most frequent and gets the most room.
-///
 /// # History
 ///
-/// 1.0.0 is the first published shape — nothing shipped before it, so no older
-/// minor is accepted for compatibility's sake. The last 32 bytes of the header
-/// carry the rig fingerprint ([`Fingerprint`]) rather than reserved zeros.
-/// 1.1.0 appends the optional debug segment (`docs/binfmt.md` §6.7) and defines
-/// `flags` bit 0 for it; the fixed header itself did not move.
-pub const FORMAT_MAJOR: u8 = 1;
-pub const FORMAT_MINOR: u8 = 1;
+/// 1.0.0 is the first published shape. 1.1.0 appended the optional debug
+/// segment. **2.0.0** types the muscle table (`name, type`), adds the
+/// `vars_s` table and the per-variable `flags` byte, and puts `var_s_count`
+/// where the retired `reserved_b` used to sit. The fixed header is still 96
+/// bytes; the code section still starts at 96.
+pub const FORMAT_MAJOR: u8 = 2;
+pub const FORMAT_MINOR: u8 = 0;
 pub const FORMAT_PATCH: u8 = 0;
 
 const MAJOR_SHIFT: u32 = 11;
@@ -182,11 +178,11 @@ pub const fn format_parts(version: u16) -> (u8, u8, u8) {
 
 /// Instruction encoding and semantics version (`docs/binfmt.md` §4).
 ///
-/// Currently **1**: the ISA is not frozen yet, so the instruction set is still
-/// revised incrementally (`FLUSH` was added this way) and a single added
-/// instruction does not step the version. `isa_version` starts moving once the
-/// ISA is frozen.
-pub const ISA_VERSION: u16 = 1;
+/// 1 was the first shape. **2** adds `IEXCITE` / `SEXCITE` and the packed
+/// string-excite immediate (`docs/isa.md` §4.10); the bump marks that an image
+/// written for 1 cannot be read by a 2 interpreter even if the bytes happened to
+/// decode.
+pub const ISA_VERSION: u16 = 2;
 
 /// `hz` default (`docs/isa.md` §6.1). `dt = 1 / hz`.
 ///
@@ -202,12 +198,12 @@ pub use cyberspine_isa::clock::DEFAULT_MAX_WAIT;
 
 /// The scalar half of the fixed header (§4).
 ///
-/// The other half — `magic`, `flags`, `file_len`, `code_len`, the six counts,
-/// `reserved_a`, `reserved_b` and `reserved0` — is either derived
-/// from the image or required to be zero, so it deliberately has no
-/// representation here (P3: 布局全推导). `reserved_a` (offset 8) and
-/// `reserved_b` (offset 48) are reserved and must be zero; C3 refuses any
-/// non-zero value. Offset 60 is now `reason_count` rather than a reserved zero.
+/// The other half — `magic`, `flags`, `file_len`, `code_len`, the seven counts,
+/// `reserved_a` and `reserved0` — is either derived from the image or required
+/// to be zero, so it deliberately has no representation here (P3: 布局全推导).
+/// `reserved_a` (offset 8) and `reserved0` (offset 22) are reserved and must be
+/// zero; C3 refuses any non-zero value. Offset 48 is `var_s_count` (v2; it was
+/// the retired `reserved_b` in v1) and offset 60 is `reason_count`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct FixedHeader {
     pub format_version: u16,
@@ -235,11 +231,12 @@ impl Default for FixedHeader {
     }
 }
 
-/// A muscle is a name and nothing else (`docs/binfmt.md` §6.2): its index in
-/// `Image::muscles` is its id, and its meaning lives entirely in the backend.
+/// One muscle (`docs/binfmt.md` §6.2): its name and the type of value it
+/// accepts. Its index in `Image::muscles` is its id.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Muscle {
     pub name: NameRef,
+    pub ty: MuscleType,
 }
 
 /// Where a sensor's value comes from (§6.3). The discriminants are the on-disk
@@ -247,8 +244,8 @@ pub struct Muscle {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 pub enum SensorSource {
-    /// 0 — the read-back of a muscle. Legal only in `sensors_f`, only at
-    /// `index < muscle_count`, and forced by the read-back invariant (§6.2).
+    /// 0 — the read-back of a muscle. Legal only in the f32 read-back prefix of
+    /// `sensors_f`, or the i32 read-back prefix of `sensors_i` (§6.2).
     Muscle = 0,
     /// 1 — a backend observable, bound by name.
     Backend = 1,
@@ -284,26 +281,99 @@ pub struct Sensor {
     pub source: SensorSource,
 }
 
-/// `var_f := name init(u32 = f32 bit pattern)` (§6.4). The initial value is a bit
-/// pattern, so NaN payloads, infinities and subnormals all round-trip.
+/// `var_f := name init(u32 = f32 bit pattern) flags(u8)` (§6.4). The initial
+/// value is a bit pattern, so NaN payloads, infinities and subnormals all
+/// round-trip.
 #[derive(Debug, Clone, PartialEq)]
 pub struct VarF {
     pub name: NameRef,
     pub init: f32,
+    pub flags: VarFlags,
 }
 
-/// `var_i := name init(i32)` (§6.4).
+/// `var_i := name init(i32) flags(u8)` (§6.4).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VarI {
     pub name: NameRef,
     pub init: i32,
+    pub flags: VarFlags,
 }
+
+/// `var_s := name text(NUL-terminated UTF-8) flags(u8)` (§6.4).
+///
+/// A string variable is the only value carrier a string muscle can take. It has
+/// no runtime operations: the text is fixed at load time (an input variable's
+/// text is replaced by the host's value), and `SEXCITE` copies it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VarS {
+    pub name: NameRef,
+    pub text: NameRef,
+    pub flags: VarFlags,
+}
+
+/// The per-variable flag byte (§6.4).
+///
+/// A non-input variable has no flags. An input variable is either *required*
+/// (the host must supply a value; the stored value is the type's canonical zero)
+/// or *defaulted* (the stored value is the default the host may override).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct VarFlags(u8);
+
+impl VarFlags {
+    /// No flags: an ordinary variable with a fixed initial value.
+    pub const NONE: Self = Self(0);
+    /// The host must supply a value at load.
+    pub const INPUT: Self = Self(1);
+    /// The stored value is a default the host may override (implies `INPUT`).
+    pub const HAS_DEFAULT: Self = Self(2);
+
+    /// Every bit the format defines. Anything else is rejected on load.
+    pub const MASK: u8 = Self::INPUT.0 | Self::HAS_DEFAULT.0;
+
+    pub const fn from_byte(byte: u8) -> Option<Self> {
+        if byte & !Self::MASK == 0 {
+            Some(Self(byte))
+        } else {
+            None
+        }
+    }
+
+    pub const fn byte(self) -> u8 {
+        self.0
+    }
+
+    pub const fn is_input(self) -> bool {
+        self.0 & Self::INPUT.0 != 0
+    }
+
+    pub const fn has_default(self) -> bool {
+        self.0 & Self::HAS_DEFAULT.0 != 0
+    }
+
+    /// The value an input variable carries when no default was written.
+    pub const fn required_input() -> Self {
+        Self::INPUT
+    }
+
+    /// An input variable whose stored value is a default.
+    pub const fn defaulted_input() -> Self {
+        Self(Self::INPUT.0 | Self::HAS_DEFAULT.0)
+    }
+}
+
+/// The largest text a `.var_s` entry may carry.
+///
+/// A string value is a muscle command payload, not a document; 4 KiB matches
+/// `MAX_REASON_LEN` and keeps a hand-built image from turning one table row into
+/// an unbounded allocation.
+pub const MAX_VAR_TEXT_LEN: usize = 4096;
 
 /// A whole action: the semantics of a `.csp` file, before any layout.
 ///
-/// The six tables are in the order §3 and §6 fix for the file:
-/// `muscles → sensors_f → sensors_i → vars_f → vars_i → reasons`. Their order is
-/// part of the program's meaning (§6.2), not an implementation choice.
+/// The seven tables are in the order §3 and §6 fix for the file:
+/// `muscles → sensors_f → sensors_i → vars_f → vars_i → vars_s → reasons`.
+/// Their order is part of the program's meaning (§6.2), not an implementation
+/// choice.
 #[derive(Debug, Clone)]
 pub struct Image {
     pub(crate) header: FixedHeader,
@@ -314,6 +384,7 @@ pub struct Image {
     pub(crate) sensors_i: Vec<Sensor>,
     pub(crate) vars_f: Vec<VarF>,
     pub(crate) vars_i: Vec<VarI>,
+    pub(crate) vars_s: Vec<VarS>,
     pub(crate) reasons: Vec<NameRef>,
     pub(crate) debug: Option<DebugInfo>,
 }
@@ -341,6 +412,7 @@ impl Image {
             sensors_i: Vec::new(),
             vars_f: Vec::new(),
             vars_i: Vec::new(),
+            vars_s: Vec::new(),
             reasons: Vec::new(),
             debug: None,
         }
@@ -386,6 +458,13 @@ impl Image {
         &self.vars_i
     }
 
+    /// The string variables (`docs/binfmt.md` §6.4), in declaration order.
+    ///
+    /// A string variable's index is what `SEXCITE`'s low 16 bits address.
+    pub fn vars_s(&self) -> &[VarS] {
+        &self.vars_s
+    }
+
     /// The reason templates, in `INTR` index order (`docs/binfmt.md` §6.6).
     ///
     /// The text lives in the same arena as the names: a reason is a byte string
@@ -421,28 +500,37 @@ impl Image {
         self.debug = Some(debug);
     }
 
-    /// Append a muscle on its own.
+    /// Append a muscle on its own, without its read-back.
     ///
     /// This is the M4-violating half of [`Image::push_muscle`]: a test that needs
     /// a file no legal producer can write pushes the muscle here and the read-back
     /// (or not) separately.
-    pub fn push_muscle_only(&mut self, name: &Name) {
+    pub fn push_muscle_only(&mut self, name: &Name, ty: MuscleType) {
         let name = self.names.push(name.as_str());
-        self.muscles.push(Muscle { name });
+        self.muscles.push(Muscle { name, ty });
     }
 
     /// Append a muscle together with the read-back sensor the format requires of
     /// it (§6.2), keeping the invariant true by construction.
     ///
+    /// f32 and i32 muscles get a read-back in their own sensor table; a string
+    /// muscle has no read-back because the program has no way to consume one.
     /// To build a file that *violates* the invariant — which §9.2 M4 exists to
-    /// catch — push to `muscles` and `sensors_f` independently.
-    pub fn push_muscle(&mut self, name: &Name) {
+    /// catch — push to `muscles` and the sensor tables independently.
+    pub fn push_muscle(&mut self, name: &Name, ty: MuscleType) {
         let name = self.names.push(name.as_str());
-        self.muscles.push(Muscle { name });
-        self.sensors_f.push(Sensor {
-            name,
-            source: SensorSource::Muscle,
-        });
+        self.muscles.push(Muscle { name, ty });
+        match ty {
+            MuscleType::F32 => self.sensors_f.push(Sensor {
+                name,
+                source: SensorSource::Muscle,
+            }),
+            MuscleType::I32 => self.sensors_i.push(Sensor {
+                name,
+                source: SensorSource::Muscle,
+            }),
+            MuscleType::String => {}
+        }
     }
 
     pub fn push_sensor_f(&mut self, name: &Name, source: SensorSource) {
@@ -455,14 +543,29 @@ impl Image {
         self.sensors_i.push(Sensor { name, source });
     }
 
-    pub fn push_var_f(&mut self, name: &Name, init: f32) {
+    pub fn push_var_f(&mut self, name: &Name, init: f32, flags: VarFlags) {
         let name = self.names.push(name.as_str());
-        self.vars_f.push(VarF { name, init });
+        self.vars_f.push(VarF { name, init, flags });
     }
 
-    pub fn push_var_i(&mut self, name: &Name, init: i32) {
+    pub fn push_var_i(&mut self, name: &Name, init: i32, flags: VarFlags) {
         let name = self.names.push(name.as_str());
-        self.vars_i.push(VarI { name, init });
+        self.vars_i.push(VarI { name, init, flags });
+    }
+
+    /// Append a string variable together with its default text.
+    ///
+    /// The text is interned in the name arena, like a reason: arbitrary UTF-8,
+    /// NUL-terminated, possibly empty. The loader caps it at
+    /// [`MAX_VAR_TEXT_LEN`] and the writer asserts it carries no NUL.
+    pub fn push_var_s(&mut self, name: &Name, text: &str, flags: VarFlags) {
+        let name = self.names.push(name.as_str());
+        debug_assert!(
+            !text.contains('\0'),
+            "a string value cannot contain NUL: the terminator is the encoding"
+        );
+        let text = self.names.push(text);
+        self.vars_s.push(VarS { name, text, flags });
     }
 
     /// The fixed header: the clocks, the budget and the fingerprint.
@@ -490,6 +593,7 @@ impl Image {
 
         for muscle in &self.muscles {
             push_name(&mut out, self.name(muscle.name));
+            out.push(muscle.ty.byte());
         }
         for sensor in &self.sensors_f {
             push_name(&mut out, self.name(sensor.name));
@@ -502,10 +606,17 @@ impl Image {
         for var in &self.vars_f {
             push_name(&mut out, self.name(var.name));
             out.extend_from_slice(&var.init.to_bits().to_le_bytes());
+            out.push(var.flags.byte());
         }
         for var in &self.vars_i {
             push_name(&mut out, self.name(var.name));
             out.extend_from_slice(&var.init.to_le_bytes());
+            out.push(var.flags.byte());
+        }
+        for var in &self.vars_s {
+            push_name(&mut out, self.name(var.name));
+            push_name(&mut out, self.name(var.text));
+            out.push(var.flags.byte());
         }
         for reason in &self.reasons {
             push_name(&mut out, self.name(*reason));
@@ -532,7 +643,7 @@ impl Image {
         let name = |reference| self.name(reference).len() + 1;
         self.muscles
             .iter()
-            .map(|entry| name(entry.name))
+            .map(|entry| name(entry.name) + size_of::<u8>())
             .sum::<usize>()
             + self
                 .sensors_f
@@ -547,12 +658,17 @@ impl Image {
             + self
                 .vars_f
                 .iter()
-                .map(|entry| name(entry.name) + size_of::<f32>())
+                .map(|entry| name(entry.name) + size_of::<f32>() + size_of::<u8>())
                 .sum::<usize>()
             + self
                 .vars_i
                 .iter()
-                .map(|entry| name(entry.name) + size_of::<i32>())
+                .map(|entry| name(entry.name) + size_of::<i32>() + size_of::<u8>())
+                .sum::<usize>()
+            + self
+                .vars_s
+                .iter()
+                .map(|entry| name(entry.name) + name(entry.text) + size_of::<u8>())
                 .sum::<usize>()
             + self
                 .reasons
@@ -638,7 +754,9 @@ impl Image {
             push_u32(out, count, what);
         }
         out.extend_from_slice(&self.header.hz.get().to_le_bytes());
-        out.extend_from_slice(&0u32.to_le_bytes()); // reserved_b: must be 0 (§9.1 C3)
+        // Offset 48 used to be the retired `reserved_b`; v2 spends it on the
+        // string-variable count. The header is still 96 bytes.
+        push_u32(out, self.vars_s.len(), "var_s_count");
         out.extend_from_slice(&self.header.fuel.to_le_bytes());
         out.extend_from_slice(&self.header.max_wait.get().to_bits().to_le_bytes());
         push_u32(out, self.reasons.len(), "reason_count");

@@ -28,13 +28,14 @@ body 有两种来源：
 
 ```text
 cyinevm -i <IMAGE> [-i <IMAGE> ...] [-b <SPEC>] [--on-interrupt stop|continue]
-        [--ticks N | --until-halt] [--unpaced] [--trace] [-q]
+        [--var NAME=VALUE ...] [--ticks N | --until-halt] [--unpaced] [--trace] [-q]
 ```
 
 | 参数 | 含义 |
 |---|---|
 | `-i, --image <IMAGE>` | 要运行的 `.csp`；重复给出即按顺序装载到同一个 session，必填 |
 | `-b, --backend <SPEC>` | `dylib:<path>` 或 `rpc:<host>:<port>`；省略时使用官方 linked dummy |
+| `--var <NAME=VALUE>` | 给声明的输入注入值；可重复。名字必须由至少一个已装载镜像声明，值按该镜像声明的类型解析 |
 | `--on-interrupt <STOP\|CONTINUE>` | 内置中断策略：`stop`（默认，卸载该实例）或 `continue`（下一 tick 继续） |
 | `--ticks <N>` | 恰好运行 N 个 tick 后退出；`0` 表示只加载不运行，但仍然校验并打开全部输入；与 `--until-halt` 互斥 |
 | `--until-halt` | 所有实例结束后退出；与 `--ticks` 互斥 |
@@ -43,6 +44,12 @@ cyinevm -i <IMAGE> [-i <IMAGE> ...] [-b <SPEC>] [--on-interrupt stop|continue]
 | `--report <human\|json>` | 运行结束后向 stdout 写一次终态摘要；与 `--trace` 互斥 |
 | `--json` | 诊断与事件以 JSON Lines 写 stderr；隐含 `--quiet`（启动摘要会破坏 JSONL 流） |
 | `-q, --quiet` | 不打印启动摘要；dummy warning、fault 与中断报告仍然打印 |
+
+`--var` 的值在**装载期**解析并注入：`.var_f`/`.var_i` 的输入成为变量初值，`.var_s` 的输入替换字符串文本。必需输入缺失、或文本不是声明的类型，装载失败（退出 3）。一个 `--var` 没被任何**初始**镜像声明时只警告——它可能是仲裁器稍后装载的动作要用的。同一个名字重复给出是用法错误（退出 2）。
+
+`--var` 是宿主的默认绑定：仲裁器可以在 `Operation::Load` 里带自己的 `params`，那一份装载以它为准，其余名字仍回落到 `--var`（[`interrupt.md`](interrupt.md) §7.2）。两者是同一个 `Params` 类型，日志里的 `Load` 因此记下完整绑定。
+
+字符串输入不超过 4096 字节（与镜像内 `.var_s` 文本同一上限，`MAX_VAR_TEXT_LEN`）；超长按装载失败处理（`rt.input`，退出 3），裁决装载时则是 `Report::Action` 并跳过该动作。
 
 多个 `-i` 共享同一个时钟与同一个 body：每个镜像必须与第一个镜像的 `hz` 和 shape 一致，
 装载顺序就是恢复顺序与合并顺序（`isa.md` §8.4）。`--ticks 0` 会装载全部镜像、打开并校验
@@ -186,7 +193,7 @@ tick	brow_l	brow_r
 - 第一行是表头；列顺序 = 镜像的 muscles 顺序。
 - 每行第一个字段是 `now`（tick 计数）。
 - `-` 表示本 tick 没有实例发布这条肌肉（合并向量的 `None`），**不是 0**。
-- 浮点按 Rust `f32` 的 Display 输出：`0.5`、`-0`、`NaN`、`inf`、`-inf`。
+- 浮点按 Rust `f32` 的 Display 输出：`0.5`、`-0`、`NaN`、`inf`、`-inf`；i32 按十进制；string 按 `{:?}` 带引号与转义（`"sword"`、`"a\"b"`）。
 - trace 是观察格式，不是重放格式：NaN payload/符号不属于 ISA 契约（`isa.md` G9），
   不进入 trace。
 - 内部 ring 容量为 64，每个 tick/帧排空一次；`trace_dropped` 非 0 时 stderr 警告。

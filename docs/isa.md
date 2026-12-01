@@ -14,7 +14,7 @@ cyber-spine VM 只做两件事：
 | 动词 | 指令 | 含义 |
 |---|---|---|
 | **探查** | `FSENSE` / `ISENSE` | 读取外部肌肉的当前状态，供闭环反馈 |
-| **激发** | `FEXCITE` | 向外部肌肉送出激发值 |
+| **激发** | `FEXCITE` / `IEXCITE` / `SEXCITE` | 向外部肌肉送出 f32 / i32 / string 值 |
 
 其余一切都是在这两个动词之间做计算。**闭环反馈只能通过 `YIELD` 表达**（§6.6）——后端在虚拟时间轴上的时刻不可观测，`WAIT` 表达不了"等到被控对象响应"。
 
@@ -46,7 +46,7 @@ M_{n+1}      = Backend(M_n, E_n, dt)        # Rust 后端，VM 不碰
 
 ### 0.4 核心不变量
 
-1. 指令流只出现装配期解析过的整数；rig 相关的名字只存在于头段。
+1. 指令流只出现装配期解析过的整数；rig 相关的名字只存在于头段。字符串值只从 `vars_s` 取，指令流里不出现字符串。
 2. 指令集的全部副作用只有三处：**寄存器、实例变量、实例的命令缓冲区**。
 3. 一个实例是一条协程：**挂起点只有 `YIELD`、`WAIT` 和 `INTR`**。前两个会自己回来，`INTR` 必须由宿主裁决后才继续。
 4. **VM 只搬运，不解释。** 激发值原样送往后端；命令合并由宿主做，物理可行性、钳制、净化都是后端的事。
@@ -83,6 +83,7 @@ M_{n+1}      = Backend(M_n, E_n, dt)        # Rust 后端，VM 不碰
 | f32 位模式 | `FMOVI`、`WAIT` |
 | i32 | `IMOVI` |
 | 无符号索引 | sensor / var / muscle 下标 |
+| 打包下标 | `SEXCITE`：`muscle:16 \| vars_s:16` |
 | reason 表下标 | `INTR`（源码里是双引号字符串，装配期 intern） |
 | 有符号跳转偏移 | `JMP`、`IJZ`、`IJNZ`、`FLT`…`INE` |
 | 未使用 | 无 `imm` 语义的指令（必须填 0） |
@@ -154,8 +155,12 @@ opcode 决定操作数索引哪个文件（`FADD` 走 `f`，`IADD` 走 `i`），
 pub struct Vars {
     pub f: Box<[f32]>,
     pub i: Box<[i32]>,
+    pub s: Box<[Arc<str>]>,   // 只读：装载期由输入固定，`SEXCITE` 拷贝
 }
 ```
+
+- `vars_s` 的值在装载期确定（源码默认值或宿主输入），运行期没有修改它的指令。
+- 字符串**没有寄存器文件**：`SEXCITE` 直接读 `vars_s`，所以字符串值从不进入 `f`/`i` 寄存器。
 
 - 长度与初值由**头段声明**，实例装载时一次分配。
 - 作用域是**实例局部**，随实例结束消亡。
@@ -206,7 +211,7 @@ pub struct Vars {
 
 > **这个保证只覆盖 VM。** 后端是否确定（物理摆动、平台数学库差异）是后端的性质，不在 VM 的承诺范围内。重放记录的是**激发流 + sensor 快照**；要重放位姿，前提是后端本身确定。
 
-**G10 激发语义：保持。** `FEXCITE` 写入实例对某肌肉的**待发布**命令值；`FLUSH` 发布后，该值一直保留到被再次改动。没有"每帧重置为中性"，也没有"未被提及即归零"——那都是后端根据自身语义决定的事。
+**G10 激发语义：保持。** `FEXCITE`/`IEXCITE`/`SEXCITE` 写入实例对某肌肉的**待发布**命令值；`FLUSH` 发布后，该值一直保留到被再次改动。没有"每帧重置为中性"，也没有"未被提及即归零"——那都是后端根据自身语义决定的事。
 
 **G11 并发与顺序。** 多个实例并发运行，顺序敏感的一切都按**装载顺序**裁定：实例的恢复顺序、命令合并的顺序都是如此。顺序由宿主维护，VM 不感知。
 
@@ -221,7 +226,7 @@ fault 的实例贡献消失是刻意的：fault 是 bug 信号，视觉上的跳
 ## 4. 指令表
 
 <!-- docgen:isa.count -->
-全部 **50 条**。
+全部 **52 条**。
 <!-- docgen:end -->
 记法：`rd/ra/rb/rc` 为 6 位寄存器号，文件由 opcode 决定。
 
@@ -354,11 +359,11 @@ fault 的实例贡献消失是刻意的：fault 是 bug 信号，视觉上的跳
 
 两个**独立的 id 空间**，各自 0 基址。头段声明的 sensor 按类型归入对应空间，汇编器把名字解析成 `(类型, 下标)` 并选择 opcode。
 
-**肌肉自动注册为同名浮点 sensor**，于是读回自己刚设定的值（实际上是后端推进后的值）是最常见形态：
+**读回规则：** 每个 f32 肌肉在 `sensors_f` 的**前缀**里有一个同名读回，每个 i32 肌肉在 `sensors_i` 的前缀里有一个同名读回；string 肌肉没有读回，因为字符串没有运行时读取通道。读回按**该类型的 rank** 编号，不是肌肉 id：
 
 ```
-FSENSE  r0, mouth_open     # 读当前值
-FEXCITE mouth_open, r1     # 写新的命令值
+FSENSE  r0, mouth_open     # sensors_f[k] 的 k = mouth_open 在 f32 肌肉里的 rank
+FEXCITE mouth_open, r1     # imm = 肌肉 id
 ```
 
 预声明内置 sensor：
@@ -382,7 +387,7 @@ FEXCITE mouth_open, r1     # 写新的命令值
 
 `INTR` 把实例推进到 `Parked`：它不写 fault、不结束实例，也不参与 fuel 以外的任何计费。宿主拿到 `(实例, reason, pc)` 后必须显式回答 `Continue`（从 `pc + 1` 继续）或 `Stop`（卸载实例，状态丢弃，身体保持最后命令）。裁决前的任何 `resume` 都是无操作。这是**刻意的 fail-safe**：忘记回答的宿主只会让实例永远停着，而不会把它悄悄放回执行。
 
-`reason` 是镜像里一张文本模板表的下标（`binfmt.md` §6.6）；模板里的 `{fN}` / `{iN}` / `{vf:name}` / `{vi:name}` 在宿主侧按挂起瞬间的实例状态插值，因此中断原因可以携带上下文，而不需要把数字码表事先约定好。`INTR` 与 `YIELD` / `WAIT` / `HALT` 一样是挂起点：`FEXCITE` 之后没 `FLUSH` 就 `INTR` 是**汇编期硬错误**（`asm.md` §6）。完整设计（含仲裁器边界）见 [`interrupt.md`](interrupt.md)。
+`reason` 是镜像里一张文本模板表的下标（`binfmt.md` §6.6）；模板里的 `{fN}` / `{iN}` / `{vf:name}` / `{vi:name}` / `{vs:name}` 在宿主侧按挂起瞬间的实例状态插值，因此中断原因可以携带上下文，而不需要把数字码表事先约定好。`INTR` 与 `YIELD` / `WAIT` / `HALT` 一样是挂起点：`FEXCITE` 之后没 `FLUSH` 就 `INTR` 是**汇编期硬错误**（`asm.md` §6）。完整设计（含仲裁器边界）见 [`interrupt.md`](interrupt.md)。
 
 `WAIT` 的时长按 `dt` 换算成 tick 数：
 
@@ -426,15 +431,21 @@ L_done:
 
 变量随实例结束消亡。需要跨动作存活的量请用**永不 `HALT` 的实例**（§2.4）。
 
+`vars_s` 是第三种变量表：字符串值，只能在装载期由宿主传入（或由源码默认值固定），没有运行期指令修改它。`SEXCITE` 从 `vars_s` 读值；字符串因此没有寄存器、没有比较、没有拼接（§12）。
+
 ### 4.10 激发（0x80）
 
 <!-- docgen:isa.group.0x80 -->
 | 编码 | 助记符 | 操作数 | 语义 |
 |---|---|---|---|
 | 0x80 | `FEXCITE` | `imm, ra` | `pending_values[imm] = f[ra]; pending_mask.set(imm)` |
+| 0x81 | `IEXCITE` | `imm, ra` | `pending_values[imm] = i[ra]; pending_mask.set(imm)` |
+| 0x82 | `SEXCITE` | `imm, imm` | `pending_values[imm.hi] = vars_s[imm.lo]; pending_mask.set(imm.hi)` |
 <!-- docgen:end -->
 
 **纯搬运，不做任何数值处理。** 不钳制、不净化、不合并——三者都是后端的事（§9）。
+
+`SEXCITE` 的 `imm` 是**打包下标**：高 16 位是肌肉 id，低 16 位是 `vars_s` 下标（`isa` 的 `string_excite_muscle` / `string_excite_var` 是唯一解包点）。因此 `muscle_count` 与 `var_s_count` 都必须小于 65536；两个上限在汇编期和加载期都拒绝。`SEXCITE` 没有寄存器操作数——值来自变量，而不是寄存器。
 
 值一直保留到被再次改动（G10）。
 
@@ -464,7 +475,7 @@ L_done:
 0x50 13   JMP  IJZ  IJNZ  FLT  FLE  FGT  FGE  ILT  ILE  IGT  IGE  IEQ  INE
 0x60  2   FSENSE  ISENSE
 0x70  3   YIELD  WAIT  INTR
-0x80  1   FEXCITE
+0x80  3   FEXCITE  IEXCITE  SEXCITE
 0x90  4   FVGET  FVSET  IVGET  IVSET
 0xA0  3   HALT  NOP  FLUSH
 ```
@@ -699,9 +710,9 @@ struct Coroutine {
     regs_f: [f32; 64],
     regs_i: [i32; 64],
     vars:  Vars,
-    pending_values:  Box<[f32]>,   // b1：待发布写入
+    pending:  Box<[Option<MuscleCommand>]>,   // b1：待发布写入（f32/i32/string）
     pending_mask:    BitVec,
-    published_values:Box<[f32]>,   // b2：已发布命令向量
+    published: Box<[Option<MuscleCommand>]>,  // b2：已发布命令向量
     published_mask:  BitVec,
     wake_at: u64,                  // 挂起请求："到 now+k 再跑"
     status: Status,                // Suspended | Parked | Halted | Faulted
@@ -713,12 +724,12 @@ struct Coroutine {
 
 ### 8.2 三个缓冲区与 `FLUSH`
 
-- **b1（pending）**：`FEXCITE` 写这里。`pending_values[m] = f[ra]; pending_mask.set(m)`。
+- **b1（pending）**：`FEXCITE`/`IEXCITE`/`SEXCITE` 写这里。每条肌肉一个 `Option<MuscleCommand>`；`None` 表示本 tick 没有新值。
 - **`FLUSH`**：把 b1 的条目并进 b2 并清空 b1。非挂起、不推进时间、不触碰后端。
 - **b2（published）**：宿主读它做合并。`FLUSH` 之后 `published_mask` 保持置位 ⇒ G10 保持免费。
 - **b3（后端锁存）**：宿主合并出的扁平向量，见 §8.4。
 
-必须有两份值数组（不能一份值 + 两个掩码）：`FEXCITE m,0.5; FLUSH; FEXCITE m,0.9`（不再 FLUSH）时，已发布必须是 0.5。
+必须有两份槽位（不能一份值 + 两个掩码）：`FEXCITE m,0.5; FLUSH; FEXCITE m,0.9`（不再 FLUSH）时，已发布必须是 0.5。`Option<MuscleCommand>` 同时表达值与有效性，`Str` 持有 `Arc<str>`，merge 只克隆引用计数。
 
 ### 8.3 生命周期
 
@@ -754,7 +765,7 @@ fn tick(coroutines: &mut [Coroutine], sensors: &SensorsView, backend: &mut dyn B
     }
 
     // 3. 合并：每个肌肉取 (layer, 装载序) 最大者，无实例发布则 None
-    let mut merged: Vec<Option<f32>> = vec![None; muscle_count];
+    let mut merged: Vec<Option<MuscleCommand>> = vec![None; muscle_count];
     for (idx, inst) in coroutines.iter().enumerate() {
         if inst.status == Status::Faulted { continue; }     // G12
         for m in 0..muscle_count {
@@ -813,7 +824,8 @@ VM 里没有：调度器、实例树、`spawn`、`await`、fork/join、优先级
 
 ```rust
 pub struct Shape {
-    pub muscles: usize,
+    pub muscles_f: usize,   // f32 肌肉读回数组长度
+    pub muscles_i: usize,   // i32 肌肉读回数组长度
     pub sensors_f: usize,   // SensorSource::Backend 条目数
     pub sensors_i: usize,
 }
@@ -821,7 +833,8 @@ pub struct Shape {
 pub struct Snapshot<'s> {
     pub f: &'s mut [f32],        // SensorSource::Backend 条目，按后端声明顺序
     pub i: &'s mut [i32],
-    pub muscles: &'s mut [f32],  // 每个肌肉一个，物理下标
+    pub muscles_f: &'s mut [f32],  // f32 肌肉读回，按类型 rank
+    pub muscles_i: &'s mut [i32],  // i32 肌肉读回，按类型 rank
 }
 
 pub trait Backend {
@@ -839,7 +852,7 @@ pub trait Backend {
     /// `None` 表示"本 tick 没有实例发布这条肌肉"，**不是"释放"**：后端必须保持
     /// 上一条生效命令。要释放，程序显式发布 `Some(0.0)`。
     /// 契约：整块原子、不得步进、不得推进时间。
-    fn commit(&mut self, commands: &[Option<f32>], dt: f32) -> Result<(), BackendError>;
+    fn commit(&mut self, commands: &[Option<MuscleCommand>], dt: f32) -> Result<(), BackendError>;
 
     /// 用已锁存命令 + 自身物理状态，做跨肌肉约束求解并推进。唯一能改物理状态处。
     fn step(&mut self, dt: f32) -> Result<(), BackendError>;   // dt = 1/hz 常数
@@ -947,7 +960,7 @@ tick——已恢复的实例保留状态，但不合并、不交付、时钟不�
 
 1. 所有 sensor id 在范围内，且类型与 `FSENSE`/`ISENSE` 匹配。
 2. 所有 var id 在范围内，且类型与 `FVGET`/`IVGET`/`FVSET`/`IVSET` 匹配。
-3. `FEXCITE` 的肌肉 id 合法。
+3. `FEXCITE`/`IEXCITE`/`SEXCITE` 的肌肉 id 合法，且肌肉类型与 opcode 一致；`SEXCITE` 的 `vars_s` 下标在范围内。
 4. 跳转目标在本单元 `[0, code_len]` 内（§5.3）。
 5. 所有 opcode 属于已定义指令；保留 opcode 一律拒绝。
 6. **未使用的字段必须为 0**——包括无 `imm` 语义的指令的 `imm`，以及该指令不使用的 `rd`/`ra`/`rb`/`rc`。这使已装配的镜像具有**唯一规范形式**，可安全用于哈希、缓存键与版本比对。
@@ -973,20 +986,24 @@ tick——已恢复的实例保留状态，但不合并、不交付、时钟不�
 | `ITOF rd, ra` | **整数**寄存器（目的才是浮点） | `I` |
 | `FTOI rd, ra` | **浮点**寄存器 | `F` |
 | `FEXCITE imm, ra` | 浮点寄存器 | `F` |
+| `IEXCITE imm, ra` | 整数寄存器 | `I` |
+| `SEXCITE imm` | 字符串变量（无寄存器） | `S` |
 | `FSENSE rd, imm` | sensor（f32） | `F` |
 | `IJZ ra, imm` | 整数寄存器 | `I` |
 | `FLT ra, rb, imm` | 浮点寄存器 | `F` |
-| `JMP`/`YIELD`/`WAIT`/`INTR`/`HALT`/`NOP` | 无寄存器源操作数 | 无 |
+| `JMP`/`YIELD`/`WAIT`/`INTR`/`HALT`/`NOP`/`FLUSH` | 无寄存器源操作数 | 无 |
 
 规律写成"**源**的族"而非"**目的**的族"，`ITOF`/`FTOI` 就自动合规，不需要例外。
 
+`S` 是**字符串变量族**：字符串没有寄存器文件（字符串值只在 `vars_s` 里），所以 `SEXCITE` 的源族由变量决定，而不是 `f`/`i` 那样的寄存器文件。
+
 **这条规则的自动化状态：** `crates/cyberspine-isa/tests/mnemonics.rs` 从 `signature()`
 推出每条指令应读的寄存器族，再核对前缀：源寄存器（除 `rd` 外）的族必须唯一；没有源寄存器时
-用 `rd` 的族；两者都没有时必须命中下面 7 个例外。`ITOF`/`FTOI` 因此自动合规。
+用 `rd` 的族；两者都没有时必须命中下面 7 个例外，或以 `S` 开头。`ITOF`/`FTOI` 因此自动合规。
 规则本身：
 
 ```
-每条助记符必须匹配   ^(F|I)[A-Z0-9]+$
+每条助记符必须匹配   ^(F|I|S)[A-Z0-9]+$
 例外且仅例外：        JMP, YIELD, WAIT, INTR, HALT, NOP, FLUSH   （无寄存器源操作数）
 ```
 
@@ -1016,6 +1033,10 @@ tick——已恢复的实例保留状态，但不合并、不交付、时钟不�
 | `FFMA`（融合乘加） | 需要宿主硬件 FMA 才能位精确 | 增量 |
 | 浮点相等比较（`FEQ`） | 故意没有：浮点 `==` 是 bug 温床，NaN 还让它不可全序 | 用 `FSUB + FABS + FLT` 配容差 |
 | `WAITUNTIL`（挂起直到条件成立） | 条件只能靠 sensor 观测，而 sensor 只在 tick 边界更新（G7）；`YIELD` + 条件跳转 + `JMP` 已完整表达（§6.6） | 不需要；真需要时是伪指令层的事 |
+| 字符串运算 / 字符串寄存器 | 字符串是**装载期常量**（源码默认值或 `--var` 输入）：`SEXCITE` 从 `vars_s` 拷贝，没有比较、拼接、读取指令 | 真需要时加 `SSENSE`/字符串寄存器；那会把字符串纳入运行时，需重新审确定性 |
+| 字符串传感器的读回 | 程序没有消费字符串值的通道；读回字符串肌肉也因此不存在 | 与上一条一起补 |
+| 列表的动态下标（`list[i]`） | 列表是**装配期**展开的语法糖；运行期下标需要在热路径做边界检查（`INX` 的同一问题） | 增量，需要 `INX` 一类的索引读 |
+| `.group` 批量激发 | 已删除：它只省 N-1 行，却引入独立命名空间与类型检查路径，且无法与列表/类型组合 | 批量写入应当写成显式循环或多条指令；将来若加，应基于列表做真正的集合操作 |
 
 ### 12.1 浮点容差比较
 
@@ -1056,8 +1077,8 @@ rig 是后端实现的那具身体所提供的**名字集合**：一组肌肉、
 | 声明 | 作用 |
 |---|---|
 | `.rig` | manifest 路径；名字的唯一来源 |
-| `.group` | 名字 → 肌肉列表；**汇编期**在 `FEXCITE` 处展开，不进镜像 |
-| `.var_f` / `.var_i` | 实例变量：名字、类型、初值 |
+| `.group` | 已删除；批量写入应当写成显式循环/多条指令（见 §12 的说明） |
+| `.var_f` / `.var_i` / `.var_s` | 实例变量：名字、类型、初值/`input`；列表 `name[N]` 展开 |
 | `.layer` | 该动作声明的层号，宿主用作命令合并的排序键（§8.4） |
 | `.fuel` / `.clock` / `.max_wait` | 执行相关的标量（§6.1、§7） |
 
@@ -1069,6 +1090,8 @@ rig 是后端实现的那具身体所提供的**名字集合**：一组肌肉、
 
 ```
 FEXCITE mouth_open   → imm = manifest 里 mouth_open 的物理下标
+IEXCITE use_slot     → imm = use_slot 的物理下标（必须是 i32 肌肉）
+SEXCITE equip, item  → imm = (equip 的物理下标 << 16) | vars_s 里 item 的下标
 FSENSE  blink_speed  → imm = 读回段之后的第 k 个可观测量
 ```
 
@@ -1106,7 +1129,7 @@ manifest 因此**不是真相来源，只是便利**：手抄错、过期、换�
 | `vars_i` | 头段声明 | i32 | — | 实例 | 实例私有 |
 | `sensors_f` | 头段声明 | f32 | — | 整 tick 冻结 | 全体实例共享（只读） |
 | `sensors_i` | 头段声明 | i32 | — | 整 tick 冻结 | 全体实例共享（只读） |
-| `pending_values` / `published_values` | 肌肉数 | f32 | — | 实例 | 该实例待发布 / 已发布的命令值 |
+| `pending` / `published` | 肌肉数 | `Option<MuscleCommand>` | — | 实例 | 该实例待发布 / 已发布的命令值 |
 | `pending_mask` / `published_mask` | 肌肉数 | bit | — | 实例 | 对应值的有效位 |
 | tick 计数器 | — | u64 | — | 宿主 | 经 `tick` sensor 对全体实例只读 |
 

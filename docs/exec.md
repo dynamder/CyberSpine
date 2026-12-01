@@ -48,19 +48,20 @@ pub struct Coroutine {
     pc: usize,                // 指令下标，不是字节偏移
     regs: Registers,          // [f32; 64] + [i32; 64]
 
-    vars_f: Box<[f32]>,       // 初值来自镜像
+    vars_f: Box<[f32]>,       // 初值来自镜像 / 输入
     vars_i: Box<[i32]>,
+    strings: Box<[Arc<str>]>, // vars_s，装载后不可变；`SEXCITE` 从这里拷贝
 
-    pending:   Box<[f32]>,    // b1：FEXCITE 写这里
-    published: Box<[f32]>,    // b2：FLUSH 之后才可见
-    pend_mask: Box<[u64]>,
-    publ_mask: Box<[u64]>,    // 不清零 —— G10 的「保持」就是免费的
+    pending:   Box<[Option<MuscleCommand>]>,  // b1：*EXCITE 写这里
+    published: Box<[Option<MuscleCommand>]>,  // b2：FLUSH 之后才可见
 
     wake_at: u64,
     status: Status,
     fault: Option<Fault>,     // 便于宿主在移除前记录
     interrupt: Option<PendingInterrupt>,  // reason 表下标 + INTR 的 pc
 }
+
+pub enum MuscleCommand { F32(f32), I32(i32), Str(Arc<str>) }
 
 pub enum Status { Suspended, Parked, Halted, Faulted }
 
@@ -71,7 +72,7 @@ pub struct PendingInterrupt { pub reason: u32, pub pc: usize }
 
 `image` 是字段：一个 coroutine 就是一个可装载、可停止、可替换的运行时实例，不需要 arena、`unsafe` 或 `Arc`（thumbv6m 没有 CAS）。
 
-**内存账**（30 肌肉 / 8 浮点变量 / 4 整数变量）：寄存器 512 B + 变量 48 B + 命令 240 B + 掩码 16 B ≈ **816 B/实例**。
+**内存账**（30 肌肉 / 8 浮点变量 / 4 整数变量 / 0 字符串）：寄存器 512 B + 变量 48 B + 命令 240 B ≈ **800 B/实例**；字符串实例另有每个 `Arc<str>` 的指针（值本身与镜像共享）。
 
 **掩码用 `[u64]` 而不是 `[bool]`**：长度是 `ceil(muscle_count / 64)`，30 个肌肉只占一个 word。
 
@@ -186,7 +187,8 @@ impl Coroutine {
 | `ITOF` | `i as f32`（round-to-nearest-even） |
 | `FTOI` | `f as i32` —— Rust 的饱和转换**恰好就是**规范要的：向零截断、NaN → 0、越界饱和。不要自己写 |
 | `FVGET` / `FVSET` / `IVGET` / `IVSET` | 直取直存 |
-| `FEXCITE` | `pending[m] = v; pend_mask.set(m);` —— **不碰 `published`** |
+| `FEXCITE` / `IEXCITE` | `pending[m] = Some(F32|I32(v))` —— **不碰 `published`** |
+| `SEXCITE` | `pending[m] = Some(Str(strings[var].clone()))` |
 | `NOP` / `HALT` | — |
 
 ### 5.2 必须手写的六个
@@ -332,17 +334,15 @@ f32 的相对误差约 1e-7，而 **`ceil` 会把任何一点误差放大成整�
 ## 8. `FLUSH`
 
 ```rust
-for m in 0..muscle_count {
-    if pend_mask.test(m) {
-        published[m] = pending[m];
-        publ_mask.set(m);
+for (published, pending) in published.iter_mut().zip(pending.iter_mut()) {
+    if let Some(command) = pending.take() {
+        *published = Some(command);
     }
 }
-pend_mask.clear_all();
 ```
 
-- `published` 的值与 `publ_mask` **都不清空**——G10 的「保持」全部在这里。
-- 必须有两份值数组（一份值 + 两个掩码做不到）：`FEXCITE m,0.5; FLUSH; FEXCITE m,0.9` 之后已发布必须是 0.5。
+- 只有本 tick 写过的槽位被覆盖；`published` 的其余槽位**不动**——G10 的「保持」全部在这里。
+- 两个 `Option` 数组是必需的：`FEXCITE m,0.5; FLUSH; FEXCITE m,0.9` 之后已发布必须是 0.5。
 - `FLUSH` 不挂起、不推进时间、不触碰后端。
 
 ---

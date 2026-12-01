@@ -17,7 +17,7 @@ use cyberspine_testkit::scratch_dir;
 
 const MANIFEST: &str = r#"{
   "rig": { "name": "probe", "version": 1 },
-  "muscles": ["brow_l"],
+  "muscles": [{"name": "brow_l", "type": "f32"}],
   "sensors_f": [],
   "sensors_i": []
 }"#;
@@ -51,7 +51,9 @@ fn image() -> PathBuf {
     static PATH: OnceLock<PathBuf> = OnceLock::new();
     PATH.get_or_init(|| {
         let dir = scratch("image");
-        let rig = cyberspine_manifest::from_json(MANIFEST).expect("the manifest is valid");
+        let rig = cyberspine_manifest::from_json(MANIFEST)
+            .expect("the manifest is valid")
+            .rig;
         let asm = parse(SOURCE).expect("the source parses");
         let image = generate_image(&asm, &rig).expect("the source generates");
         let bytes = VerifiedImage::verify(image)

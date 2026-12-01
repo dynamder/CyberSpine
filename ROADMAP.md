@@ -9,7 +9,7 @@
 | 语言与格式 | 指令表、`.csp` 镜像、装配期名字绑定、rig 指纹 | [`isa.md`](docs/isa.md) [`binfmt.md`](docs/binfmt.md) [`asm.md`](docs/asm.md) |
 | 执行 | 定长 tick、sensor 快照、命令合并、fuel、`WAIT`/`YIELD`/`FLUSH` | [`exec.md`](docs/exec.md) |
 | 宿主 | 多实例、tick 循环、trace、fault、动作目录 | [`vm.md`](docs/vm.md) |
-| 中断 | `INTR`、原因模板、票据、多轮裁决、`Load`/`Silence`/`Restore` | [`interrupt.md`](docs/interrupt.md) |
+| 中断 | `INTR`、原因模板（含 `{vs:name}` 字符串插值）、票据、多轮裁决、`Load`（可带输入参数）/`Silence`/`Restore` | [`interrupt.md`](docs/interrupt.md) |
 | 边界 | body 与仲裁器各三种打包；`--decisions` / `--replay` | [`backend.md`](docs/backend.md) |
 | 工程 | 三平台 CI、MSRV 1.89、`thumbv7em` no_std、QEMU 固件；nightly 跑 4096 例属性、变异测试、fuzz 语料回放 | `.github/workflows/ci.yml`、`nightly.yml` |
 
@@ -93,7 +93,7 @@ R1.3 改动 arbiter 线格式：升 `ABI_VERSION`，或引入 v2 帧。
 
 - 屏幕-only 感知（无 mod / 无内部状态的游戏）。
 - 多游戏 body 抽象与标准 rig 库（键盘 / 鼠标 / 手柄）。
-- ISA 扩展：`.data` 数据段、`INX` 索引读、`CALL`/`RET`。
+- ISA 扩展：`.data` 数据段、`CALL`/`RET`；按运行期值取列表下标改为汇编期展开（§5.1），不进 ISA。
 - 冻结 `isa_version`、发布 crates。
 - 性能项：单块 arena、取消边界检查（[`exec.md`](docs/exec.md) §11）。
 
@@ -116,6 +116,35 @@ R1.3 改动 arbiter 线格式：升 `ABI_VERSION`，或引入 v2 帧。
 | D3 | 画面帧是否进 v1 录制 | 存储与帧率 | 先 PPM，每秒几帧 |
 | D4 | 慢路径模型部署形态（本地 / 云） | H3 的延迟与降级策略 | 本地规则 + 远端模型 |
 | D5 | 输入注入层级（游戏内 API / `SendInput` / 虚拟 HID） | 兼容性与工程风险 | 游戏内 API 优先；OS 层放 H5 |
+
+### 5.1 已记录的设计（未实现）：汇编期循环展开
+
+列表长度在装配期已知，所以"按运行期值取下标"不做成指令，而是把循环在装配期展开：`.for` 块按元素
+复制一份，下标始终是常量。这样 `isa.md` §1 第 5 条（索引按构造合法、零运行期边界检查）和 G12
+（只有 fuel 一种 fault）都不动，镜像格式与 `isa_version` 也不变。
+
+```asm
+.for k in inventory[0..8]        # 半开区间；`inventory` 单独写表示整段
+    IVGET   i2, inventory[k]
+    IEQ     i2, i1, L_found
+    JMP     L_next
+L_found:                          # 块内定义的标签按迭代改名（L_found@3）
+    SEXCITE equip, names[k]
+    JMP     L_done                # 块外标签原样
+L_next:
+.end
+```
+
+- 展开后 `inventory[k]` → `inventory_3`、`names[k]` → `names_3`，`L_found` 的引用与定义一起改名；
+  块外看不见带后缀的名字。
+- 循环变量是编译期 u32，只能出现在 `name[k]` 方括号里和数字立即数位置（`IMOVI i6, k`）；后者是
+  "运行期给槽位、程序选元素"所必需的。
+- 需要放开解析期限制：现在方括号与数字立即数只接受字面量（`text/imm.rs`、`assembler.rs` 的
+  `split_ref`）。
+- 待定：展开后指令数上限与嵌套深度；空范围是否报错（倾向报错）；是否要 `.slice name = list[a..b]`
+  这种命名声明（倾向不要）。
+- 为什么不是指令：`FVGETX`/`IVGETX` 一类会永久占用 ISA 与镜像契约，还要定义运行期越界语义，与
+  "零运行期检查"冲突；展开只是 `.csa` 语言层，`.csp` 仍是静态镜像。
 
 ## 6. 风险
 
@@ -142,3 +171,5 @@ R1.3 改动 arbiter 线格式：升 `ABI_VERSION`，或引入 v2 帧。
 - 2026-11-24：body 的 `Failure` 消息按帧上限截断；RPC 服务对每个请求做 `catch_unwind`，把 body panic 变成 `PANIC` Failure，连接与后续请求继续。
 - 2026-11-24：PR CI 覆盖 firmware 与 fuzz workspace 的 fmt/clippy/编译；xtask 的构建/检查调用带 `--locked`（`fmt` 除外）；maze 二进制补上 `finish` 的 0/1 与 `dylib:self` 测试；`assemble_unwind` 记录到 panic 时在退出返回非零。
 - 2026-11-30：v0.1 收口：R0.4 由 `tests/mnemonics.rs` 钉住助记符前缀规则；#23 的三处扩展陷阱改成编译期/构造期拒绝；#25 收尾（`Unload` 自指被宿主拒绝，`cyinea --json` 帮助文案改为 stderr，快照随之更新）；#26 的 bump 分配器按绝对地址对齐并用 CAS 推进，`FSIN` 改为精确位断言，固件增加 `allocator` 检查。
+- 2026-12-01：裁决可带装载参数：`Operation::Load` 增加 `params`，按名绑定动作输入并覆盖宿主 `--var`，只对该实例生效；CSPA 协议升 v3，裁决日志的 `load` 记下完整绑定（旧录制仍可读）；`INTR` 原因模板新增 `{vs:name}`，字符串变量按原样插值；maze demo 改为一份 `maze.csa` + `turn` 装载参数，删掉两个方向镜像。
+- 2026-12-01：格式 v2 与类型化肌肉：`muscles` 改为 `{name, type}`（f32/i32/string），新增 `IEXCITE`/`SEXCITE`（`imm = muscle:16 | var_s:16`）、`vars_s` 表与 `input` 参数、变量/传感器列表；`.group` 删除（批量写入改由显式循环表达）；wire 协议升 v2，命令向量变成 f32/i32/string 三条按类型 rank 排列的数组；`--var name=value` 注入输入，trace 增加 i32/string 列；格式 major 升 2、ISA 版本升 2。`.snap` 与手工黄金镜像按新布局重生成，maze 的端到端输出未变。

@@ -132,6 +132,21 @@ pub fn excite(muscle: usize, ra: u8) -> Insn {
     }
 }
 
+pub fn iexcite(muscle: usize, ra: u8) -> Insn {
+    Insn {
+        ra: reg(ra),
+        imm: muscle as u32,
+        ..Insn::new(OpCode::Iexcite)
+    }
+}
+
+pub fn sexcite(muscle: usize, var: usize) -> Insn {
+    Insn {
+        imm: cyberspine_core::isa::string_excite(muscle as u16, var as u16),
+        ..Insn::new(OpCode::Sexcite)
+    }
+}
+
 pub fn sense(rd: u8, index: usize) -> Insn {
     Insn {
         rd: reg(rd),
@@ -158,7 +173,7 @@ pub fn var_set(index: usize, ra: u8) -> Insn {
 
 /// No sensors at all: for the tests that never `FSENSE`.
 pub fn no_sensors() -> SensorsView<'static> {
-    SensorsView::new(&[], &[], &[])
+    SensorsView::new(&[], &[], &[], &[])
 }
 
 /// An image with the given code and no metadata.
@@ -170,7 +185,7 @@ pub fn image(code: Vec<Insn>) -> Image {
 pub fn rig(count: usize) -> Rig {
     let mut rig = Rig::new("test", 1);
     for index in 0..count {
-        rig = rig.muscle(name(&format!("m{index}")));
+        rig = rig.muscle_f(name(&format!("m{index}")));
     }
     rig
 }
@@ -179,7 +194,7 @@ pub fn rig(count: usize) -> Rig {
 pub fn rig_with(muscles: &[&str], sensors_f: &[&str], sensors_i: &[&str]) -> Rig {
     let mut rig = Rig::new("test", 1);
     for muscle in muscles {
-        rig = rig.muscle(name(muscle));
+        rig = rig.muscle_f(name(muscle));
     }
     for sensor in sensors_f {
         rig = rig.sensor_f(name(sensor));
@@ -202,7 +217,7 @@ pub fn action(mut code: Vec<Insn>, rig: &Rig) -> Image {
     image.header_mut().rig = rig.fingerprint();
 
     for muscle in &rig.muscles {
-        image.push_muscle(&muscle.clone());
+        image.push_muscle(&muscle.name.clone(), muscle.ty);
     }
     for sensor in &rig.sensors_f {
         image.push_sensor_f(&sensor.clone(), SensorSource::Backend);

@@ -12,8 +12,8 @@
 use serde::Serialize;
 
 use cyberspine_manifest::from_json;
-use cyberspine_rig::BoundFingerprint;
-use cyberspine_runtime::{Backend, BackendError, Shape, Snapshot};
+use cyberspine_rig::{BoundFingerprint, MuscleType};
+use cyberspine_runtime::{Backend, BackendError, MuscleCommand, Shape, Snapshot};
 
 pub use cyberspine_plugin::server::{Connection, Serve, panic_message};
 
@@ -26,7 +26,8 @@ struct SampleReplyRef<'a> {
     seq: u32,
     f: &'a [f32],
     i: &'a [i32],
-    muscles: &'a [f32],
+    muscles_f: &'a [f32],
+    muscles_i: &'a [i32],
 }
 
 /// A body plus the buffers its replies are built in.
@@ -34,19 +35,21 @@ pub struct Server<B: Backend> {
     body: B,
     rig: String,
     build_id: String,
-    shape: Shape,
+    types: Vec<MuscleType>,
     f: Vec<f32>,
     i: Vec<i32>,
-    muscles: Vec<f32>,
-    commands: Vec<Option<f32>>,
+    muscles_f: Vec<f32>,
+    muscles_i: Vec<i32>,
+    commands: Vec<Option<MuscleCommand>>,
     reply: Vec<u8>,
 }
 
 impl<B: Backend> Server<B> {
     /// Build a server for `body`, refusing a manifest that does not describe it.
     pub fn new(body: B, rig: String, build_id: String) -> Result<Self, BackendError> {
-        let parsed = from_json(&rig).map_err(BackendError::new)?;
-        let declared = BoundFingerprint::of(&parsed);
+        let manifest = from_json(&rig).map_err(BackendError::new)?;
+        let parsed = &manifest.rig;
+        let declared = BoundFingerprint::of(parsed);
         if declared != body.fingerprint() {
             return Err(BackendError::message(format!(
                 "the manifest describes rig {declared}, the body is {}",
@@ -54,8 +57,10 @@ impl<B: Backend> Server<B> {
             )));
         }
 
+        let types: Vec<MuscleType> = parsed.muscles.iter().map(|muscle| muscle.ty).collect();
         let shape = Shape {
-            muscles: parsed.muscles.len(),
+            muscles_f: types.iter().filter(|ty| **ty == MuscleType::F32).count(),
+            muscles_i: types.iter().filter(|ty| **ty == MuscleType::I32).count(),
             sensors_f: parsed.sensors_f.len(),
             sensors_i: parsed.sensors_i.len(),
         };
@@ -69,13 +74,14 @@ impl<B: Backend> Server<B> {
         Ok(Self {
             f: vec![0.0; shape.sensors_f],
             i: vec![0; shape.sensors_i],
-            muscles: vec![0.0; shape.muscles],
-            commands: vec![None; shape.muscles],
+            muscles_f: vec![0.0; shape.muscles_f],
+            muscles_i: vec![0; shape.muscles_i],
+            commands: vec![None; types.len()],
             reply: Vec::new(),
             body,
             rig,
             build_id,
-            shape,
+            types,
         })
     }
 
@@ -145,7 +151,8 @@ impl<B: Backend> Server<B> {
                 let mut snapshot = Snapshot {
                     f: &mut self.f,
                     i: &mut self.i,
-                    muscles: &mut self.muscles,
+                    muscles_f: &mut self.muscles_f,
+                    muscles_i: &mut self.muscles_i,
                 };
                 self.body
                     .sample(&mut snapshot)
@@ -155,7 +162,8 @@ impl<B: Backend> Server<B> {
                     seq: request.seq,
                     f: &self.f,
                     i: &self.i,
-                    muscles: &self.muscles,
+                    muscles_f: &self.muscles_f,
+                    muscles_i: &self.muscles_i,
                 };
                 wire::encode(Kind::Sample, &reply, &mut self.reply).map_err(protocol)?;
                 connection.commit(u64::from(request.seq));
@@ -167,10 +175,8 @@ impl<B: Backend> Server<B> {
                 if connection.is_repeated(u64::from(request.seq)) {
                     return Ok(());
                 }
-                wire::validate_commit(&request, self.shape.muscles).map_err(protocol)?;
-                for (index, slot) in self.commands.iter_mut().enumerate() {
-                    *slot = wire::is_set(&request.mask, index).then(|| request.values[index]);
-                }
+                wire::validate_commit(&request, &self.types).map_err(protocol)?;
+                self.commands = request.commands(&self.types);
                 self.body
                     .commit(&self.commands, request.dt)
                     .map_err(|error| refused(request.seq, error))?;

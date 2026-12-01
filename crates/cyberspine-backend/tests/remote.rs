@@ -7,10 +7,10 @@ use std::collections::VecDeque;
 use cyberspine_backend::wire::{self, Ack, Commit, Failure, Kind, SampleReply, Welcome};
 use cyberspine_backend::{RemoteBody, Transport};
 use cyberspine_manifest::from_json;
-use cyberspine_rig::BoundFingerprint;
-use cyberspine_runtime::{Backend, BackendError, Shape, Snapshot};
+use cyberspine_rig::{BoundFingerprint, MuscleType};
+use cyberspine_runtime::{Backend, BackendError, MuscleCommand, Shape, Snapshot};
 
-const RIG: &str = r#"{"rig":{"name":"probe","version":1},"muscles":["left","right"],"sensors_f":["load"],"sensors_i":["mode"]}"#;
+const RIG: &str = r#"{"rig":{"name":"probe","version":1},"muscles":[{"name":"left","type":"f32"},{"name":"right","type":"f32"}],"sensors_f":["load"],"sensors_i":["mode"]}"#;
 
 struct Scripted {
     replies: VecDeque<Vec<u8>>,
@@ -71,7 +71,8 @@ fn sample_reply(seq: u32) -> Vec<u8> {
             seq,
             f: vec![0.75],
             i: vec![4],
-            muscles: vec![0.5, -0.5],
+            muscles_f: vec![0.5, -0.5],
+            muscles_i: Vec::new(),
         },
     )
 }
@@ -80,8 +81,18 @@ fn ack(seq: u32) -> Vec<u8> {
     frame(Kind::Commit, &Ack { seq })
 }
 
-fn snapshot<'a>(f: &'a mut [f32], i: &'a mut [i32], muscles: &'a mut [f32]) -> Snapshot<'a> {
-    Snapshot { f, i, muscles }
+fn snapshot<'a>(
+    f: &'a mut [f32],
+    i: &'a mut [i32],
+    muscles_f: &'a mut [f32],
+    muscles_i: &'a mut [i32],
+) -> Snapshot<'a> {
+    Snapshot {
+        f,
+        i,
+        muscles_f,
+        muscles_i,
+    }
 }
 
 fn body(replies: impl IntoIterator<Item = Vec<u8>>) -> RemoteBody<Scripted> {
@@ -96,14 +107,15 @@ fn the_handshake_derives_the_identity_from_the_declared_rig() {
     assert_eq!(
         body.shape(),
         Shape {
-            muscles: 2,
+            muscles_f: 2,
+            muscles_i: 0,
             sensors_f: 1,
             sensors_i: 1
         }
     );
     assert_eq!(
         body.fingerprint(),
-        BoundFingerprint::of(&from_json(RIG).expect("the fixture parses"))
+        BoundFingerprint::of(&from_json(RIG).expect("the fixture parses").rig)
     );
 
     let hello = wire::split(&body.transport().requests[0]).expect("one frame");
@@ -114,11 +126,13 @@ fn the_handshake_derives_the_identity_from_the_declared_rig() {
 fn a_sample_reply_fills_the_snapshot() {
     let mut body = body([welcome(RIG), sample_reply(1)]);
     let (mut f, mut i, mut muscles) = ([0.0; 1], [0; 1], [0.0; 2]);
+    let mut muscles_i: [i32; 0] = [];
 
     body.sample(&mut Snapshot {
         f: &mut f,
         i: &mut i,
-        muscles: &mut muscles,
+        muscles_f: &mut muscles,
+        muscles_i: &mut muscles_i,
     })
     .expect("the reply answers the request");
 
@@ -131,7 +145,7 @@ fn a_sample_reply_fills_the_snapshot() {
 fn a_commit_carries_the_mask_and_the_values() {
     let mut body = body([welcome(RIG), ack(1)]);
 
-    body.commit(&[Some(0.5), None], 0.25)
+    body.commit(&[Some(MuscleCommand::F32(0.5)), None], 0.25)
         .expect("the body acks");
 
     let (kind, payload) = wire::split(&body.transport().requests[1]).expect("one frame");
@@ -139,8 +153,9 @@ fn a_commit_carries_the_mask_and_the_values() {
     let commit: Commit = wire::decode(payload).expect("the payload decodes");
     assert_eq!(commit.dt, 0.25);
     assert_eq!(commit.mask, [0b01]);
-    assert_eq!(commit.values, [0.5, 0.0]);
-    wire::validate_commit(&commit, 2).expect("the client wrote a canonical vector");
+    assert_eq!(commit.f, [0.5, 0.0]);
+    wire::validate_commit(&commit, &[MuscleType::F32; 2])
+        .expect("the client wrote a canonical vector");
 }
 
 #[test]
@@ -149,15 +164,16 @@ fn a_transport_failure_is_latched_and_never_retried() {
     body.transport_mut().fail = true;
 
     let (mut f, mut i, mut muscles) = ([0.0; 1], [0; 1], [0.0; 2]);
+    let mut muscles_i: [i32; 0] = [];
 
     let first = body
-        .sample(&mut snapshot(&mut f, &mut i, &mut muscles))
+        .sample(&mut snapshot(&mut f, &mut i, &mut muscles, &mut muscles_i))
         .expect_err("the link is gone");
     assert!(first.to_string().contains("the link is gone"), "{first}");
 
     let sent = body.transport().requests.len();
     let second = body
-        .sample(&mut snapshot(&mut f, &mut i, &mut muscles))
+        .sample(&mut snapshot(&mut f, &mut i, &mut muscles, &mut muscles_i))
         .expect_err("the body stays failed");
     assert!(second.to_string().contains("already failed"), "{second}");
     assert_eq!(
@@ -172,12 +188,14 @@ fn a_transport_failure_is_latched_and_never_retried() {
 fn a_reply_of_the_wrong_kind_is_fatal() {
     let mut body = body([welcome(RIG), ack(1)]);
     let (mut f, mut i, mut muscles) = ([0.0; 1], [0; 1], [0.0; 2]);
+    let mut muscles_i: [i32; 0] = [];
 
     let error = body
         .sample(&mut Snapshot {
             f: &mut f,
             i: &mut i,
-            muscles: &mut muscles,
+            muscles_f: &mut muscles,
+            muscles_i: &mut muscles_i,
         })
         .expect_err("a Commit ack cannot answer a Sample");
 
@@ -194,17 +212,20 @@ fn a_snapshot_that_does_not_match_the_rig_is_refused() {
                 seq: 1,
                 f: vec![0.0],
                 i: vec![0],
-                muscles: vec![0.0; 3],
+                muscles_f: vec![0.0; 3],
+                muscles_i: Vec::new(),
             },
         ),
     ]);
     let (mut f, mut i, mut muscles) = ([0.0; 1], [0; 1], [0.0; 2]);
+    let mut muscles_i: [i32; 0] = [];
 
     let error = body
         .sample(&mut Snapshot {
             f: &mut f,
             i: &mut i,
-            muscles: &mut muscles,
+            muscles_f: &mut muscles,
+            muscles_i: &mut muscles_i,
         })
         .expect_err("three muscles against a two-muscle rig");
 

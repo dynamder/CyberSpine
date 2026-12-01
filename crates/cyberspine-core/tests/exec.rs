@@ -2,7 +2,7 @@
 //! `WAIT`, `FLUSH`, suspension and the pure-function guarantee.
 
 use cyberspine_core::binfmt::image::{Image, SensorSource};
-use cyberspine_core::exec::{Coroutine, Fault, SensorsView, Status, Step};
+use cyberspine_core::exec::{Coroutine, Fault, MuscleCommand, SensorsView, Status, Step};
 use cyberspine_core::isa::clock::Hz;
 use cyberspine_core::isa::register::RegId;
 use cyberspine_core::isa::{Insn, OpCode, math};
@@ -11,6 +11,14 @@ use cyberspine_testkit::{
     binary, compare, fmovi, halt, image, imovi, jump, no_sensors, nop, reg, ternary, unary,
     verified, wait,
 };
+
+/// The f32 value an instance published, or `None` for a non-f32/absent one.
+fn published_f32(instance: &Coroutine, muscle: usize) -> Option<f32> {
+    match instance.published(muscle) {
+        Some(MuscleCommand::F32(value)) => Some(value),
+        _ => None,
+    }
+}
 
 fn n(text: &str) -> Name {
     Name::new(text).expect("test fixture name")
@@ -490,7 +498,7 @@ fn senses_read_the_frozen_snapshot() {
     let image = verified(image);
     let mut instance = Coroutine::new(image.clone());
 
-    let sensors = SensorsView::new(&floats, &ints, &[]);
+    let sensors = SensorsView::new(&floats, &ints, &[], &[]);
     assert_eq!(instance.resume(&sensors, 0, 0.0), Step::Halted);
     assert_eq!(instance.registers().get_f(reg(1)), 1.5);
     assert_eq!(instance.registers().get_f(reg(2)), -2.5);
@@ -513,12 +521,12 @@ fn an_instance_cannot_read_back_its_own_excitation() {
         },
         halt(),
     ]);
-    image.push_muscle(&n("m0"));
+    image.push_muscle(&n("m0"), cyberspine_core::rig::MuscleType::F32);
     let image = verified(image);
     let mut instance = Coroutine::new(image.clone());
 
     let floats = [0.0];
-    let sensors = SensorsView::new(&[], &[], &floats);
+    let sensors = SensorsView::new(&[], &[], &floats, &[]);
     assert_eq!(instance.resume(&sensors, 0, 0.0), Step::Halted);
     assert_eq!(
         instance.registers().get_f(reg(2)).to_bits(),
@@ -542,8 +550,16 @@ fn variables_take_their_initial_value_from_the_image() {
         },
         halt(),
     ]);
-    image.push_var_f(&n("height"), 2.5);
-    image.push_var_i(&n("count"), -4);
+    image.push_var_f(
+        &n("height"),
+        2.5,
+        cyberspine_core::binfmt::image::VarFlags::NONE,
+    );
+    image.push_var_i(
+        &n("count"),
+        -4,
+        cyberspine_core::binfmt::image::VarFlags::NONE,
+    );
 
     let image = verified(image);
     let mut instance = Coroutine::new(image.clone());
@@ -571,7 +587,11 @@ fn variables_survive_a_suspend() {
         },
         halt(),
     ]);
-    image.push_var_f(&n("state"), 0.0);
+    image.push_var_f(
+        &n("state"),
+        0.0,
+        cyberspine_core::binfmt::image::VarFlags::NONE,
+    );
 
     let image = verified(image);
     let mut instance = Coroutine::new(image.clone());
@@ -592,16 +612,16 @@ fn excite_alone_publishes_nothing() {
         },
         halt(),
     ]);
-    image.push_muscle(&n("m0"));
+    image.push_muscle(&n("m0"), cyberspine_core::rig::MuscleType::F32);
     let image = verified(image);
     let mut instance = Coroutine::new(image.clone());
 
     let zeros = [0.0];
     assert_eq!(
-        instance.resume(&SensorsView::new(&[], &[], &zeros), 0, 0.0),
+        instance.resume(&SensorsView::new(&[], &[], &zeros, &[]), 0, 0.0),
         Step::Halted
     );
-    assert_eq!(instance.published(0), None);
+    assert_eq!(published_f32(&instance, 0), None);
     assert_eq!(instance.muscle_count(), 1);
 }
 
@@ -623,22 +643,22 @@ fn flush_publishes_only_what_was_pending_and_keeps_it_afterwards() {
         },
         halt(),
     ]);
-    image.push_muscle(&n("m0"));
-    image.push_muscle(&n("m1"));
+    image.push_muscle(&n("m0"), cyberspine_core::rig::MuscleType::F32);
+    image.push_muscle(&n("m1"), cyberspine_core::rig::MuscleType::F32);
     let image = verified(image);
     let mut instance = Coroutine::new(image.clone());
 
     let zeros = [0.0; 2];
     assert_eq!(
-        instance.resume(&SensorsView::new(&[], &[], &zeros), 0, 0.0),
+        instance.resume(&SensorsView::new(&[], &[], &zeros, &[]), 0, 0.0),
         Step::Halted
     );
     assert_eq!(
-        instance.published(0),
+        published_f32(&instance, 0),
         Some(0.5),
         "the 0.9 written after FLUSH is still pending"
     );
-    assert_eq!(instance.published(1), None, "m1 was never flushed");
+    assert_eq!(published_f32(&instance, 1), None, "m1 was never flushed");
 }
 
 #[test]
@@ -661,24 +681,24 @@ fn a_published_value_stays_across_a_flush_of_another_muscle() {
         Insn::new(OpCode::Flush),
         halt(),
     ]);
-    image.push_muscle(&n("m0"));
-    image.push_muscle(&n("m1"));
+    image.push_muscle(&n("m0"), cyberspine_core::rig::MuscleType::F32);
+    image.push_muscle(&n("m1"), cyberspine_core::rig::MuscleType::F32);
     let image = verified(image);
     let mut instance = Coroutine::new(image.clone());
 
     let zeros = [0.0; 2];
-    let sensors = SensorsView::new(&[], &[], &zeros);
+    let sensors = SensorsView::new(&[], &[], &zeros, &[]);
     assert_eq!(instance.resume(&sensors, 0, 0.0), Step::Yielded);
-    assert_eq!(instance.published(0), Some(0.5));
-    assert_eq!(instance.published(1), None);
+    assert_eq!(published_f32(&instance, 0), Some(0.5));
+    assert_eq!(published_f32(&instance, 1), None);
 
     assert_eq!(instance.resume(&sensors, 0, 0.0), Step::Halted);
     assert_eq!(
-        instance.published(0),
+        published_f32(&instance, 0),
         Some(0.5),
         "G10: a flushed value holds"
     );
-    assert_eq!(instance.published(1), Some(0.25));
+    assert_eq!(published_f32(&instance, 1), Some(0.25));
 }
 
 // ---------------------------------------------------------------------------
@@ -838,10 +858,10 @@ fn the_same_inputs_produce_bit_identical_commands() {
         Insn::new(OpCode::Flush),
         halt(),
     ]);
-    image.push_muscle(&n("m0"));
+    image.push_muscle(&n("m0"), cyberspine_core::rig::MuscleType::F32);
 
     let zeros = [0.0];
-    let sensors = SensorsView::new(&[], &[], &zeros);
+    let sensors = SensorsView::new(&[], &[], &zeros, &[]);
     let trace = |image: &Image| {
         let image = verified(image.clone());
         let mut instance = Coroutine::new(image.clone());
@@ -849,7 +869,7 @@ fn the_same_inputs_produce_bit_identical_commands() {
         let mut published = Vec::new();
         loop {
             let step = instance.resume(&sensors, 0, 0.0);
-            published.push(instance.published(0).map(f32::to_bits));
+            published.push(published_f32(&instance, 0).map(f32::to_bits));
             steps.push(step);
             if !matches!(step, Step::Yielded) {
                 break;

@@ -162,6 +162,41 @@ impl RigError {
     }
 }
 
+/// What a muscle accepts (`docs/rig.md` §2).
+///
+/// The discriminant is the on-disk `type` byte, so the two representations
+/// cannot drift: the image writer and the loader both go through
+/// [`MuscleType::byte`] / [`MuscleType::from_byte`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[repr(u8)]
+pub enum MuscleType {
+    F32 = 0,
+    I32 = 1,
+    String = 2,
+}
+
+impl MuscleType {
+    pub const fn byte(self) -> u8 {
+        self as u8
+    }
+
+    pub const fn from_byte(byte: u8) -> Option<Self> {
+        match byte {
+            0 => Some(Self::F32),
+            1 => Some(Self::I32),
+            2 => Some(Self::String),
+            _ => None,
+        }
+    }
+}
+
+/// One muscle: its name and the type of value it accepts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Muscle {
+    pub name: Name,
+    pub ty: MuscleType,
+}
+
 /// A body's vocabulary: identity, muscles, and the observables it reports.
 ///
 /// Order is meaning: the index of a name here is its physical index in the
@@ -175,7 +210,7 @@ impl RigError {
 pub struct Rig {
     pub name: Box<str>,
     pub version: u32,
-    pub muscles: Vec<Name>,
+    pub muscles: Vec<Muscle>,
     pub sensors_f: Vec<Name>,
     pub sensors_i: Vec<Name>,
 }
@@ -191,9 +226,28 @@ impl Rig {
         }
     }
 
-    pub fn muscle(mut self, name: Name) -> Self {
-        self.muscles.push(name);
+    /// Append a muscle of `ty`. The type is explicit because a rig with three
+    /// value domains has no defensible default.
+    pub fn muscle(mut self, name: Name, ty: MuscleType) -> Self {
+        self.muscles.push(Muscle { name, ty });
         self
+    }
+
+    pub fn muscle_f(self, name: Name) -> Self {
+        self.muscle(name, MuscleType::F32)
+    }
+
+    pub fn muscle_i(self, name: Name) -> Self {
+        self.muscle(name, MuscleType::I32)
+    }
+
+    pub fn muscle_s(self, name: Name) -> Self {
+        self.muscle(name, MuscleType::String)
+    }
+
+    /// How many muscles accept `ty`.
+    pub fn muscle_count(&self, ty: MuscleType) -> usize {
+        self.muscles.iter().filter(|muscle| muscle.ty == ty).count()
     }
 
     pub fn sensor_f(mut self, name: Name) -> Self {
@@ -217,8 +271,25 @@ impl Rig {
         }
 
         let mut seen: Vec<&Name> = Vec::new();
+        for (index, muscle) in self.muscles.iter().enumerate() {
+            let name = &muscle.name;
+            if is_reserved(name.as_str()) {
+                return Err(RigError::ReservedName {
+                    table: RigTable::Muscles,
+                    index,
+                    name: name.clone(),
+                });
+            }
+            if seen.contains(&name) {
+                return Err(RigError::DuplicateName {
+                    table: RigTable::Muscles,
+                    index,
+                    name: name.clone(),
+                });
+            }
+            seen.push(name);
+        }
         for (table, names) in [
-            (RigTable::Muscles, &self.muscles),
             (RigTable::SensorsF, &self.sensors_f),
             (RigTable::SensorsI, &self.sensors_i),
         ] {
@@ -249,12 +320,21 @@ impl Rig {
     /// Every field is length-prefixed so no two different rigs can produce the
     /// same byte string, and the identity version is part of the input: renaming
     /// nothing but changing what a muscle means still has to bump it.
+    ///
+    /// The `v2` prefix is what keeps the typed encoding from colliding with the
+    /// v1 one: an old image's fingerprint can never equal a new image's by
+    /// accident.
     pub fn fingerprint(&self) -> Fingerprint {
         let mut bytes = Vec::new();
-        bytes.extend_from_slice(b"cyberspine-rig\0");
+        bytes.extend_from_slice(b"cyberspine-rig-v2\0");
         push_name(&mut bytes, &self.name);
         bytes.extend_from_slice(&self.version.to_le_bytes());
-        for list in [&self.muscles, &self.sensors_f, &self.sensors_i] {
+        bytes.extend_from_slice(&(self.muscles.len() as u32).to_le_bytes());
+        for muscle in &self.muscles {
+            push_name(&mut bytes, muscle.name.as_str());
+            bytes.push(muscle.ty.byte());
+        }
+        for list in [&self.sensors_f, &self.sensors_i] {
             bytes.extend_from_slice(&(list.len() as u32).to_le_bytes());
             for name in list {
                 push_name(&mut bytes, name.as_str());

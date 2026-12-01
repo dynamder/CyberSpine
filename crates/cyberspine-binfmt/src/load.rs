@@ -25,18 +25,20 @@ use thiserror::Error;
 use cyberspine_diag::Diagnostics;
 use cyberspine_isa::clock::{Hz, Seconds};
 use cyberspine_isa::jump::jump_target;
-use cyberspine_isa::{DecodeError, Insn, OpCode};
+use cyberspine_isa::{
+    DecodeError, EXCITE_ID_LIMIT, Insn, OpCode, string_excite_muscle, string_excite_var,
+};
 
 use super::debug::{self, DebugError};
 use super::diag::Warning;
 use super::image::{
     FORMAT_MAJOR, FORMAT_MINOR, FixedHeader, HASH_LEN, HEADER_LEN, INSN_LEN, ISA_VERSION, Image,
-    MAGIC, MAX_IMAGE_LEN, MIN_FILE_LEN, Muscle, NameRef, Names, Sensor, SensorSource, VarF, VarI,
-    format_parts,
+    MAGIC, MAX_IMAGE_LEN, MAX_VAR_TEXT_LEN, MIN_FILE_LEN, Muscle, NameRef, Names, Sensor,
+    SensorSource, VarF, VarFlags, VarI, VarS, format_parts,
 };
 use super::plan::{Plan, SensorFSource, SensorISource};
 use super::reason::{MAX_REASON_LEN, StoredTemplate, TemplateError};
-use cyberspine_rig::{Fingerprint, Name, NameError};
+use cyberspine_rig::{Fingerprint, MuscleType, Name, NameError};
 
 /// Which metadata table an error refers to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -46,6 +48,7 @@ pub enum Table {
     SensorsI,
     VarsF,
     VarsI,
+    VarsS,
     Reasons,
 }
 
@@ -59,6 +62,7 @@ impl Table {
             Self::SensorsI => "sensors_i",
             Self::VarsF => "vars_f",
             Self::VarsI => "vars_i",
+            Self::VarsS => "vars_s",
             Self::Reasons => "reasons",
         }
     }
@@ -136,23 +140,37 @@ pub enum LoadError {
         index: usize,
         name: String,
     }, // M2
-    #[error("sensor_f_count {sensor_f_count} is below muscle_count {muscle_count}")]
-    SensorFCountBelowMuscleCount {
-        muscle_count: usize,
+    #[error("muscles[{index}]: type {ty} is not a defined muscle type")]
+    UnknownMuscleType { index: usize, ty: u8 }, // M3
+    #[error("muscle_count {count} exceeds {max}: SEXCITE addresses muscles with 16 bits")]
+    TooManyMuscles { count: usize, max: u32 }, // M3
+    #[error("var_s_count {count} exceeds {max}: SEXCITE addresses string variables with 16 bits")]
+    TooManyStringVars { count: usize, max: u32 }, // M3
+    #[error("sensor_f_count {sensor_f_count} is below the {readbacks} f32 muscle read-back(s)")]
+    SensorFCountBelowReadbacks {
+        readbacks: usize,
         sensor_f_count: usize,
     }, // M3
+    #[error("sensor_i_count {sensor_i_count} is below the {readbacks} i32 muscle read-back(s)")]
+    SensorICountBelowReadbacks {
+        readbacks: usize,
+        sensor_i_count: usize,
+    }, // M3
     #[error(
-        "sensors_f[{index}] must read back muscles[{index}] ({muscle:?}), but is named {sensor:?}"
+        "{table}[{index}] must read back the muscle {muscle:?} as its {index}-th read-back, but is named {sensor:?}"
     )]
     ReadbackNameMismatch {
+        table: Table,
         index: usize,
         muscle: String,
         sensor: String,
     }, // M4
-    #[error(
-        "sensors_f[{index}] must read back muscles[{index}] with src = MUSCLE, but is {found:?}"
-    )]
-    ReadbackSourceMismatch { index: usize, found: SensorSource }, // M4
+    #[error("{table}[{index}] must be a MUSCLE read-back, but is {found:?}")]
+    ReadbackSourceMismatch {
+        table: Table,
+        index: usize,
+        found: SensorSource,
+    }, // M4
     #[error("{table}[{index}]: src {src} is not a defined source")]
     UnknownSensorSource { table: Table, index: usize, src: u8 }, // M5
     #[error("{table}[{index}]: {found:?} is not legal in this table")]
@@ -165,8 +183,30 @@ pub enum LoadError {
     DuplicateBuiltinDt { index: usize }, // M5
     #[error("sensors_i[{index}]: a second BUILTIN_TICK; there can be at most one")]
     DuplicateBuiltinTick { index: usize }, // M5
-    #[error("{table}[{index}]: MUSCLE is legal only in sensors_f at index < muscle_count")]
+    #[error("{table}[{index}]: MUSCLE is legal only in the read-back prefix of its type's table")]
     MuscleSourceNotAllowedHere { table: Table, index: usize }, // M6
+    #[error("{table}[{index}]: flags {flags:#04x} use bits the format does not define")]
+    UnknownVarFlags {
+        table: Table,
+        index: usize,
+        flags: u8,
+    }, // M8
+    #[error("{table}[{index}]: HAS_DEFAULT is meaningful only on an INPUT variable")]
+    DefaultWithoutInput { table: Table, index: usize }, // M8
+    #[error("{table}[{index}]: a required input must store the type's canonical zero")]
+    RequiredInputNotZero { table: Table, index: usize }, // M8
+    #[error("vars_s[{index}]: the text is not NUL-terminated before the end of the file")]
+    UnterminatedVarText { index: usize }, // M9
+    #[error("vars_s[{index}]: the text is not valid UTF-8")]
+    VarTextNotUtf8 { index: usize }, // M9
+    #[error("vars_s[{index}]: the text contains NUL, which is the terminator")]
+    VarTextHasNul { index: usize }, // M9
+    #[error("vars_s[{index}]: the text is {len} bytes, above the {max}-byte limit")]
+    VarTextTooLong {
+        index: usize,
+        len: usize,
+        max: usize,
+    }, // M9
 
     // ----- §9.3 instructions -----
     #[error("instruction {index}: {source}")]
@@ -195,6 +235,24 @@ pub enum LoadError {
     MuscleIndexOutOfRange {
         index: usize,
         muscle_id: usize,
+        count: usize,
+    }, // I5
+    #[error(
+        "instruction {index}: {op} needs a {expected:?} muscle, but muscle {muscle_id} is {found:?}"
+    )]
+    MuscleTypeMismatch {
+        index: usize,
+        op: &'static str,
+        muscle_id: usize,
+        expected: MuscleType,
+        found: MuscleType,
+    }, // I5
+    #[error(
+        "instruction {index}: SEXCITE string variable {var_id} is out of range (count {count})"
+    )]
+    StringVarIndexOutOfRange {
+        index: usize,
+        var_id: usize,
         count: usize,
     }, // I5
     #[error("instruction {index}: INTR reason {reason_id} is out of range (count {count})")]
@@ -345,6 +403,13 @@ impl VerifiedImage {
             Table::VarsI,
             raw.var_i_count,
         )?;
+        let vars_s = read_table::<VarS>(
+            &mut cursor,
+            &mut names,
+            &mut order,
+            Table::VarsS,
+            raw.var_s_count,
+        )?;
         let reasons = read_reasons(&mut cursor, &mut names, raw.reason_count)?;
 
         // C7 + C9: the tables must end where the debug segment begins, and the
@@ -386,6 +451,7 @@ impl VerifiedImage {
                 sensors_i,
                 vars_f,
                 vars_i,
+                vars_s,
                 reasons,
                 debug,
             },
@@ -504,7 +570,7 @@ struct RawHeader {
     var_f_count: u32,
     var_i_count: u32,
     hz: u32,
-    reserved_b: u32,
+    var_s_count: u32,
     fuel: u32,
     max_wait_bits: u32,
     reason_count: u32,
@@ -542,7 +608,7 @@ impl RawHeader {
         let var_f_count = c.u32_le()?;
         let var_i_count = c.u32_le()?;
         let hz = c.u32_le()?;
-        let reserved_b = c.u32_le()?;
+        let var_s_count = c.u32_le()?;
         let fuel = c.u32_le()?;
         let max_wait_bits = c.u32_le()?;
         let reason_count = c.u32_le()?;
@@ -569,7 +635,7 @@ impl RawHeader {
             var_f_count,
             var_i_count,
             hz,
-            reserved_b,
+            var_s_count,
             fuel,
             max_wait_bits,
             reason_count,
@@ -636,11 +702,6 @@ fn check_container(
     if raw.reserved0 != 0 {
         return Err(LoadError::ReservedNotZero { field: "reserved0" });
     }
-    if raw.reserved_b != 0 {
-        return Err(LoadError::ReservedNotZero {
-            field: "reserved_b",
-        });
-    }
 
     // C8, the early half. `validate` checks this too, for images built in
     // memory; here it also has to be checked *before* the cursor starts reading a
@@ -668,11 +729,12 @@ fn check_container(
     }
 
     // C5 — the count bound, and the reason this whole function runs before step 2.
-    // Each row has a floor on disk: a one-character name plus its NUL is 2 bytes
-    // for `muscles`, 3 for a sensor (the extra `src`), 6 for a `var` (the initial
-    // value), and 2 for a reason (one character plus its NUL). The counts
+    // Each row has a floor on disk: a one-character name plus its NUL is 2 bytes,
+    // a muscle adds its type byte (3), a sensor its `src` (3), a `var_f`/`var_i`
+    // its 4-byte value and 1-byte flags (7), a `var_s` its empty text, NUL and
+    // flags (4), and a reason one character plus its NUL (2). The counts
     // therefore imply a minimum file length. Computed in u64: counts are
-    // attacker-controlled u32 values, and `6 * 4e9` must not wrap.
+    // attacker-controlled u32 values, and `7 * 4e9` must not wrap.
     //
     // C5 bounds the counts *relative to the file*; C0 bounds the file. Both are
     // needed, because C5 alone still permits a linear blow-up: a table entry costs
@@ -685,11 +747,12 @@ fn check_container(
     let lower_bound = HEADER_LEN as u64
         + INSN_LEN as u64 * raw.code_len as u64
         + HASH_LEN as u64
-        + 2 * raw.muscle_count as u64
+        + 3 * raw.muscle_count as u64
         + 3 * raw.sensor_f_count as u64
         + 3 * raw.sensor_i_count as u64
-        + 6 * raw.var_f_count as u64
-        + 6 * raw.var_i_count as u64
+        + 7 * raw.var_f_count as u64
+        + 7 * raw.var_i_count as u64
+        + 4 * raw.var_s_count as u64
         + 2 * raw.reason_count as u64;
     if lower_bound > bytes.len() as u64 {
         return Err(LoadError::CountsExceedFileLen {
@@ -711,31 +774,122 @@ fn check_container(
 /// The plan is built inside the same loops that check the sources, so a plan can
 /// never disagree with the rules that admitted the image.
 fn check_metadata(image: &Image) -> Result<Plan, LoadError> {
-    // M3 — the read-back invariant needs at least one float sensor per muscle.
-    if image.sensors_f.len() < image.muscles.len() {
-        return Err(LoadError::SensorFCountBelowMuscleCount {
-            muscle_count: image.muscles.len(),
+    // M3 — the string-excite immediate gives the two tables it addresses a hard
+    // 16-bit ceiling, and each sensor table's read-back prefix is sized by its
+    // muscle type.
+    if image.muscles.len() > EXCITE_ID_LIMIT as usize {
+        return Err(LoadError::TooManyMuscles {
+            count: image.muscles.len(),
+            max: EXCITE_ID_LIMIT,
+        });
+    }
+    if image.vars_s.len() > EXCITE_ID_LIMIT as usize {
+        return Err(LoadError::TooManyStringVars {
+            count: image.vars_s.len(),
+            max: EXCITE_ID_LIMIT,
+        });
+    }
+    let f_readbacks = image
+        .muscles
+        .iter()
+        .filter(|muscle| muscle.ty == MuscleType::F32)
+        .count();
+    let i_readbacks = image
+        .muscles
+        .iter()
+        .filter(|muscle| muscle.ty == MuscleType::I32)
+        .count();
+    if image.sensors_f.len() < f_readbacks {
+        return Err(LoadError::SensorFCountBelowReadbacks {
+            readbacks: f_readbacks,
             sensor_f_count: image.sensors_f.len(),
         });
     }
+    if image.sensors_i.len() < i_readbacks {
+        return Err(LoadError::SensorICountBelowReadbacks {
+            readbacks: i_readbacks,
+            sensor_i_count: image.sensors_i.len(),
+        });
+    }
 
-    // M4 — for every muscle, sensors_f at the same index reads it back. This is
-    // what lets FSENSE and FEXCITE share one integer for a muscle, with no
-    // mapping table at bind time and no indirection at run time
-    // (`docs/binfmt.md` §6.2).
-    for (index, muscle) in image.muscles.iter().enumerate() {
-        let sensor = &image.sensors_f[index];
-        if image.name(sensor.name) != image.name(muscle.name) {
-            return Err(LoadError::ReadbackNameMismatch {
+    // M4 — each type's sensor table begins with that type's muscles, in muscle
+    // order. This is what lets FSENSE and FEXCITE (or ISENSE and IEXCITE) share
+    // one position for a read-back, with no mapping table at bind time and no
+    // indirection at run time (`docs/binfmt.md` §6.2).
+    let mut f_rank = 0usize;
+    let mut i_rank = 0usize;
+    for muscle in &image.muscles {
+        match muscle.ty {
+            MuscleType::F32 => {
+                check_readback(image, &image.sensors_f, Table::SensorsF, f_rank, muscle)?;
+                f_rank += 1;
+            }
+            MuscleType::I32 => {
+                check_readback(image, &image.sensors_i, Table::SensorsI, i_rank, muscle)?;
+                i_rank += 1;
+            }
+            MuscleType::String => {}
+        }
+    }
+
+    // M2 — names are unique within each table, and variables are one namespace
+    // across their three tables. The disk path already checks each table while
+    // reading; repeating it here is what makes `verify` and `from_bytes` apply
+    // the same rules to an image built in memory.
+    check_unique(image, Table::Muscles, image.muscles.iter().map(|m| m.name))?;
+    check_unique(
+        image,
+        Table::SensorsF,
+        image.sensors_f.iter().map(|s| s.name),
+    )?;
+    check_unique(
+        image,
+        Table::SensorsI,
+        image.sensors_i.iter().map(|s| s.name),
+    )?;
+    check_unique(image, Table::VarsF, image.vars_f.iter().map(|v| v.name))?;
+    check_unique(image, Table::VarsI, image.vars_i.iter().map(|v| v.name))?;
+    check_unique(image, Table::VarsS, image.vars_s.iter().map(|v| v.name))?;
+    check_var_names(image)?;
+
+    // M8 — flags, and the canonical value of a required input. A required input
+    // has no value in the image; the writer stores the type's zero so the bytes
+    // stay canonical, and an image that stores anything else is refused.
+    for (index, var) in image.vars_f.iter().enumerate() {
+        check_flags(Table::VarsF, index, var.flags)?;
+        if var.flags.is_input() && !var.flags.has_default() && var.init.to_bits() != 0 {
+            return Err(LoadError::RequiredInputNotZero {
+                table: Table::VarsF,
                 index,
-                muscle: image.name(muscle.name).to_string(),
-                sensor: image.name(sensor.name).to_string(),
             });
         }
-        if sensor.source != SensorSource::Muscle {
-            return Err(LoadError::ReadbackSourceMismatch {
+    }
+    for (index, var) in image.vars_i.iter().enumerate() {
+        check_flags(Table::VarsI, index, var.flags)?;
+        if var.flags.is_input() && !var.flags.has_default() && var.init != 0 {
+            return Err(LoadError::RequiredInputNotZero {
+                table: Table::VarsI,
                 index,
-                found: sensor.source,
+            });
+        }
+    }
+    for (index, var) in image.vars_s.iter().enumerate() {
+        check_flags(Table::VarsS, index, var.flags)?;
+        let text = image.name(var.text);
+        if text.len() > MAX_VAR_TEXT_LEN {
+            return Err(LoadError::VarTextTooLong {
+                index,
+                len: text.len(),
+                max: MAX_VAR_TEXT_LEN,
+            });
+        }
+        if text.contains('\0') {
+            return Err(LoadError::VarTextHasNul { index });
+        }
+        if var.flags.is_input() && !var.flags.has_default() && !text.is_empty() {
+            return Err(LoadError::RequiredInputNotZero {
+                table: Table::VarsS,
+                index,
             });
         }
     }
@@ -748,22 +902,19 @@ fn check_metadata(image: &Image) -> Result<Plan, LoadError> {
     };
     let mut seen_dt: Option<usize> = None;
     let mut seen_tick: Option<usize> = None;
-    let mut muscles = 0usize;
     let mut backends_f = 0usize;
     let mut backends_i = 0usize;
 
     for (index, sensor) in image.sensors_f.iter().enumerate() {
         plan.f.push(match sensor.source {
             SensorSource::Muscle => {
-                if index >= image.muscles.len() {
+                if index >= f_readbacks {
                     return Err(LoadError::MuscleSourceNotAllowedHere {
                         table: Table::SensorsF,
                         index,
                     }); // M6
                 }
-                let muscle = muscles;
-                muscles += 1;
-                SensorFSource::Muscle(muscle)
+                SensorFSource::Muscle(index)
             }
             SensorSource::Backend => {
                 let observable = backends_f;
@@ -791,6 +942,15 @@ fn check_metadata(image: &Image) -> Result<Plan, LoadError> {
 
     for (index, sensor) in image.sensors_i.iter().enumerate() {
         plan.i.push(match sensor.source {
+            SensorSource::Muscle => {
+                if index >= i_readbacks {
+                    return Err(LoadError::MuscleSourceNotAllowedHere {
+                        table: Table::SensorsI,
+                        index,
+                    }); // M6
+                }
+                SensorISource::Muscle(index)
+            }
             SensorSource::Backend => {
                 let observable = backends_i;
                 backends_i += 1;
@@ -802,7 +962,8 @@ fn check_metadata(image: &Image) -> Result<Plan, LoadError> {
                 }
                 SensorISource::Tick
             }
-            // MUSCLE is float-only; the two built-ins are each single-table.
+            // The two built-ins are each single-table, and MUSCLE is handled
+            // above; anything else is in the wrong table.
             _ => {
                 return Err(LoadError::SensorSourceNotAllowedHere {
                     table: Table::SensorsI,
@@ -829,11 +990,121 @@ fn check_metadata(image: &Image) -> Result<Plan, LoadError> {
                 max: MAX_REASON_LEN,
             });
         }
-        StoredTemplate::parse(text, image.vars_f.len() as u32, image.vars_i.len() as u32)
-            .map_err(|source| LoadError::InvalidReason { index, source })?;
+        StoredTemplate::parse(
+            text,
+            image.vars_f.len() as u32,
+            image.vars_i.len() as u32,
+            image.vars_s.len() as u32,
+        )
+        .map_err(|source| LoadError::InvalidReason { index, source })?;
     }
 
     Ok(plan)
+}
+
+/// M4 for one muscle: the sensor at `rank` in `sensors` must be its read-back.
+fn check_readback(
+    image: &Image,
+    sensors: &[Sensor],
+    table: Table,
+    rank: usize,
+    muscle: &Muscle,
+) -> Result<(), LoadError> {
+    let sensor = &sensors[rank];
+    if image.name(sensor.name) != image.name(muscle.name) {
+        return Err(LoadError::ReadbackNameMismatch {
+            table,
+            index: rank,
+            muscle: image.name(muscle.name).to_string(),
+            sensor: image.name(sensor.name).to_string(),
+        });
+    }
+    if sensor.source != SensorSource::Muscle {
+        return Err(LoadError::ReadbackSourceMismatch {
+            table,
+            index: rank,
+            found: sensor.source,
+        });
+    }
+    Ok(())
+}
+
+/// M2 for one table, on an image that may have been built in memory.
+///
+/// Sorting row indices by text is O(n log n) and allocates one `(name, index)`
+/// pair per row; the disk path has already paid for the same check while
+/// reading, so this only matters for `verify`.
+fn check_unique(
+    image: &Image,
+    table: Table,
+    names: impl Iterator<Item = NameRef>,
+) -> Result<(), LoadError> {
+    let mut rows: Vec<(&str, usize)> = names
+        .enumerate()
+        .map(|(index, name)| (image.name(name), index))
+        .collect();
+    rows.sort_unstable_by(|left, right| left.0.cmp(right.0));
+    for pair in rows.windows(2) {
+        if pair[0].0 == pair[1].0 {
+            return Err(LoadError::DuplicateName {
+                table,
+                index: pair[1].1,
+                name: pair[1].0.to_string(),
+            });
+        }
+    }
+    Ok(())
+}
+
+/// Variables are one namespace across `vars_f`, `vars_i` and `vars_s`.
+///
+/// The host addresses an input by name, and `SEXCITE` addresses a string
+/// variable by index; two tables answering to the same name would make a
+/// `--var` ambiguous. The tables keep insertion order so the report names the
+/// later declaration.
+fn check_var_names(image: &Image) -> Result<(), LoadError> {
+    let mut rows: Vec<(&str, Table, usize)> = Vec::new();
+    rows.extend(
+        image
+            .vars_f
+            .iter()
+            .enumerate()
+            .map(|(index, var)| (image.name(var.name), Table::VarsF, index)),
+    );
+    rows.extend(
+        image
+            .vars_i
+            .iter()
+            .enumerate()
+            .map(|(index, var)| (image.name(var.name), Table::VarsI, index)),
+    );
+    rows.extend(
+        image
+            .vars_s
+            .iter()
+            .enumerate()
+            .map(|(index, var)| (image.name(var.name), Table::VarsS, index)),
+    );
+    rows.sort_by(|left, right| left.0.cmp(right.0));
+    for pair in rows.windows(2) {
+        if pair[0].0 == pair[1].0 {
+            let (name, table, index) = pair[1];
+            return Err(LoadError::DuplicateName {
+                table,
+                index,
+                name: name.to_string(),
+            });
+        }
+    }
+    Ok(())
+}
+
+/// M8's flag rule: `HAS_DEFAULT` only means something on an input.
+fn check_flags(table: Table, index: usize, flags: VarFlags) -> Result<(), LoadError> {
+    if flags.has_default() && !flags.is_input() {
+        return Err(LoadError::DefaultWithoutInput { table, index });
+    }
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -917,14 +1188,23 @@ fn check_code(image: &Image) -> Result<(), LoadError> {
                 }
             }
 
-            // I5
+            // I5 — the opcode and the muscle's declared type must agree; the
+            // string form packs both ids into `imm`.
             OpCode::Fexcite => {
-                let imm = insn.imm_index();
-                if imm >= image.muscles.len() {
-                    return Err(LoadError::MuscleIndexOutOfRange {
+                check_muscle(image, index, insn.imm_index(), MuscleType::F32, "FEXCITE")?
+            }
+            OpCode::Iexcite => {
+                check_muscle(image, index, insn.imm_index(), MuscleType::I32, "IEXCITE")?
+            }
+            OpCode::Sexcite => {
+                let muscle_id = string_excite_muscle(insn.imm) as usize;
+                let var_id = string_excite_var(insn.imm) as usize;
+                check_muscle(image, index, muscle_id, MuscleType::String, "SEXCITE")?;
+                if var_id >= image.vars_s.len() {
+                    return Err(LoadError::StringVarIndexOutOfRange {
                         index,
-                        muscle_id: imm,
-                        count: image.muscles.len(),
+                        var_id,
+                        count: image.vars_s.len(),
                     });
                 }
             }
@@ -1026,6 +1306,33 @@ fn check_code(image: &Image) -> Result<(), LoadError> {
     Ok(())
 }
 
+/// I5 for one excite: the id is in range and names a muscle of `expected` type.
+fn check_muscle(
+    image: &Image,
+    index: usize,
+    muscle_id: usize,
+    expected: MuscleType,
+    op: &'static str,
+) -> Result<(), LoadError> {
+    let Some(muscle) = image.muscles.get(muscle_id) else {
+        return Err(LoadError::MuscleIndexOutOfRange {
+            index,
+            muscle_id,
+            count: image.muscles.len(),
+        });
+    };
+    if muscle.ty != expected {
+        return Err(LoadError::MuscleTypeMismatch {
+            index,
+            op,
+            muscle_id,
+            expected,
+            found: muscle.ty,
+        });
+    }
+    Ok(())
+}
+
 // ---------------------------------------------------------------------------
 // Reading
 // ---------------------------------------------------------------------------
@@ -1109,6 +1416,18 @@ impl<'a> Cursor<'a> {
         self.pos += nul + 1;
         Ok(text)
     }
+
+    /// Read one `.var_s` text: NUL-terminated UTF-8, possibly empty (§6.4).
+    fn var_text(&mut self, index: usize) -> Result<&'a [u8], LoadError> {
+        let rest = &self.bytes[self.pos..];
+        let nul = rest
+            .iter()
+            .position(|&b| b == 0)
+            .ok_or(LoadError::UnterminatedVarText { index })?;
+        let text = &rest[..nul];
+        self.pos += nul + 1;
+        Ok(text)
+    }
 }
 
 /// One row of a metadata table: how to read it, and what to compare for the
@@ -1131,9 +1450,10 @@ impl Entry for Muscle {
         table: Table,
         index: usize,
     ) -> Result<Self, LoadError> {
-        Ok(Self {
-            name: read_name(cursor, names, table, index)?,
-        })
+        let name = read_name(cursor, names, table, index)?;
+        let ty = cursor.take(1)?[0];
+        let ty = MuscleType::from_byte(ty).ok_or(LoadError::UnknownMuscleType { index, ty })?;
+        Ok(Self { name, ty })
     }
 
     fn name(&self) -> NameRef {
@@ -1173,7 +1493,8 @@ impl Entry for VarF {
         let name = read_name(cursor, names, table, index)?;
         // §6.4: the initial value is a bit pattern, so NaN and both zeros survive.
         let init = f32::from_bits(cursor.u32_le()?);
-        Ok(Self { name, init })
+        let flags = read_flags(cursor, table, index)?;
+        Ok(Self { name, init, flags })
     }
 
     fn name(&self) -> NameRef {
@@ -1190,12 +1511,49 @@ impl Entry for VarI {
     ) -> Result<Self, LoadError> {
         let name = read_name(cursor, names, table, index)?;
         let init = cursor.u32_le()? as i32;
-        Ok(Self { name, init })
+        let flags = read_flags(cursor, table, index)?;
+        Ok(Self { name, init, flags })
     }
 
     fn name(&self) -> NameRef {
         self.name
     }
+}
+
+impl Entry for VarS {
+    fn read(
+        cursor: &mut Cursor<'_>,
+        names: &mut Names,
+        table: Table,
+        index: usize,
+    ) -> Result<Self, LoadError> {
+        let name = read_name(cursor, names, table, index)?;
+        let bytes = cursor.var_text(index)?;
+        let text = core::str::from_utf8(bytes).map_err(|_| LoadError::VarTextNotUtf8 { index })?;
+        if text.len() > MAX_VAR_TEXT_LEN {
+            return Err(LoadError::VarTextTooLong {
+                index,
+                len: text.len(),
+                max: MAX_VAR_TEXT_LEN,
+            });
+        }
+        let text = names.push(text);
+        let flags = read_flags(cursor, table, index)?;
+        Ok(Self { name, text, flags })
+    }
+
+    fn name(&self) -> NameRef {
+        self.name
+    }
+}
+
+fn read_flags(cursor: &mut Cursor<'_>, table: Table, index: usize) -> Result<VarFlags, LoadError> {
+    let flags = cursor.take(1)?[0];
+    VarFlags::from_byte(flags).ok_or(LoadError::UnknownVarFlags {
+        table,
+        index,
+        flags,
+    })
 }
 
 /// Read `count` entries, enforcing M1 on each name and M2 across the table.

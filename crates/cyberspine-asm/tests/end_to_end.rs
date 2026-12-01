@@ -4,7 +4,7 @@
 use cyberspine_asm::assembler::{generate_image, parse};
 use cyberspine_core::binfmt::load::VerifiedImage;
 use cyberspine_core::rig::Rig;
-use cyberspine_runtime::{DummyBackend, Runtime, RuntimeConfig, Strict};
+use cyberspine_runtime::{DummyBackend, MuscleCommand, Runtime, RuntimeConfig, Strict};
 use cyberspine_testkit::name as n;
 
 const SOURCE: &str = r#"
@@ -25,7 +25,7 @@ HALT
 
 #[test]
 fn an_assembled_source_runs_and_produces_the_expected_commands() {
-    let rig = Rig::new("end-to-end", 1).muscle(n("mouth"));
+    let rig = Rig::new("end-to-end", 1).muscle_f(n("mouth"));
 
     let asm = parse(SOURCE).expect("the source parses");
     let image = generate_image(&asm, &rig).expect("the source assembles");
@@ -47,11 +47,16 @@ fn an_assembled_source_runs_and_produces_the_expected_commands() {
         host.tick().expect("the dummy backend cannot fail");
     }
 
-    let commands: Vec<Vec<Option<f32>>> = host.trace().map(|tick| tick.commands.to_vec()).collect();
+    let commands: Vec<Vec<Option<MuscleCommand>>> =
+        host.trace().map(|tick| tick.commands.to_vec()).collect();
 
     assert_eq!(
         commands,
-        vec![vec![Some(0.5)], vec![Some(1.0)], vec![None]],
+        vec![
+            vec![Some(MuscleCommand::F32(0.5))],
+            vec![Some(MuscleCommand::F32(1.0))],
+            vec![None],
+        ],
         "the first tick yields 0.5, the second halts with 1.0, the third has no instance"
     );
 }

@@ -5,13 +5,12 @@ use cyberspine_backend::server::{Connection, Serve, Server};
 use cyberspine_backend::wire::{self, Failure, Kind, MAX_FRAME_LEN, Sample};
 use cyberspine_manifest::from_json;
 use cyberspine_rig::BoundFingerprint;
-use cyberspine_runtime::{Backend, BackendError, Shape, Snapshot};
+use cyberspine_runtime::{Backend, BackendError, MuscleCommand, Shape, Snapshot};
 
-const RIG: &str =
-    r#"{"rig":{"name":"probe","version":1},"muscles":["m0"],"sensors_f":[],"sensors_i":[]}"#;
+const RIG: &str = r#"{"rig":{"name":"probe","version":1},"muscles":[{"name":"m0","type":"f32"}],"sensors_f":[],"sensors_i":[]}"#;
 
 fn fingerprint() -> BoundFingerprint {
-    BoundFingerprint::of(&from_json(RIG).expect("the test manifest parses"))
+    BoundFingerprint::of(&from_json(RIG).expect("the test manifest parses").rig)
 }
 
 fn sample_request(seq: u32) -> Vec<u8> {
@@ -45,7 +44,8 @@ impl Backend for HugeError {
 
     fn shape(&self) -> Shape {
         Shape {
-            muscles: 1,
+            muscles_f: 1,
+            muscles_i: 0,
             sensors_f: 0,
             sensors_i: 0,
         }
@@ -55,7 +55,11 @@ impl Backend for HugeError {
         Err(BackendError::message("x".repeat(2 << 20)))
     }
 
-    fn commit(&mut self, _commands: &[Option<f32>], _dt: f32) -> Result<(), BackendError> {
+    fn commit(
+        &mut self,
+        _commands: &[Option<MuscleCommand>],
+        _dt: f32,
+    ) -> Result<(), BackendError> {
         Ok(())
     }
 
@@ -104,7 +108,8 @@ impl Backend for Panicky {
 
     fn shape(&self) -> Shape {
         Shape {
-            muscles: 1,
+            muscles_f: 1,
+            muscles_i: 0,
             sensors_f: 0,
             sensors_i: 0,
         }
@@ -114,7 +119,11 @@ impl Backend for Panicky {
         panic!("the body exploded");
     }
 
-    fn commit(&mut self, _commands: &[Option<f32>], _dt: f32) -> Result<(), BackendError> {
+    fn commit(
+        &mut self,
+        _commands: &[Option<MuscleCommand>],
+        _dt: f32,
+    ) -> Result<(), BackendError> {
         Ok(())
     }
 

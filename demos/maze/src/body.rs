@@ -10,7 +10,7 @@
 use cyberspine_backend::BackendSpec;
 use cyberspine_core::rig::BoundFingerprint;
 use cyberspine_demo_maze_world::{DEFAULT_LAYOUT, Grid, Heading, MazeBackend, SensorF, SensorI};
-use cyberspine_runtime::{Backend, BackendError, Shape, Snapshot};
+use cyberspine_runtime::{Backend, BackendError, MuscleCommand, Shape, Snapshot};
 
 /// How far the runner has travelled, as the body counts it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -46,7 +46,8 @@ pub struct Wired {
     grid: Grid,
     f: Vec<f32>,
     i: Vec<i32>,
-    muscles: Vec<f32>,
+    muscles_f: Vec<f32>,
+    muscles_i: Vec<i32>,
 }
 
 impl Body {
@@ -64,7 +65,8 @@ impl Body {
             grid: Grid::parse(&DEFAULT_LAYOUT).expect("the embedded maze layout is valid"),
             f: vec![0.0; shape.sensors_f],
             i: vec![0; shape.sensors_i],
-            muscles: vec![0.0; shape.muscles],
+            muscles_f: vec![0.0; shape.muscles_f],
+            muscles_i: vec![0; shape.muscles_i],
         }))
     }
 
@@ -106,7 +108,8 @@ impl Wired {
         let mut snapshot = Snapshot {
             f: &mut self.f,
             i: &mut self.i,
-            muscles: &mut self.muscles,
+            muscles_f: &mut self.muscles_f,
+            muscles_i: &mut self.muscles_i,
         };
         self.inner.sample(&mut snapshot)?;
 
@@ -156,7 +159,7 @@ impl Backend for Body {
         }
     }
 
-    fn commit(&mut self, commands: &[Option<f32>], dt: f32) -> Result<(), BackendError> {
+    fn commit(&mut self, commands: &[Option<MuscleCommand>], dt: f32) -> Result<(), BackendError> {
         match self {
             Self::Linked(body) => body.commit(commands, dt),
             Self::Wired(wired) => wired.inner.commit(commands, dt),

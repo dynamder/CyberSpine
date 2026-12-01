@@ -37,11 +37,10 @@ const SOURCE: &str = "\
 
 .rig \"greet.rig.json\"
 
-.group brows = brow_l, brow_r
-
 .text
     FMOVI   f1, 1.0
-    FEXCITE brows, f1
+    FEXCITE brow_l, f1
+    FEXCITE brow_r, f1
     FLUSH
     FSENSE  f2, smile
     HALT
@@ -49,7 +48,7 @@ const SOURCE: &str = "\
 
 const MANIFEST: &str = r#"{
   "rig": { "name": "greet", "version": 1 },
-  "muscles": ["brow_l", "brow_r"],
+  "muscles": [{"name": "brow_l", "type": "f32"}, {"name": "brow_r", "type": "f32"}],
   "sensors_f": ["smile"],
   "sensors_i": []
 }"#;
@@ -57,7 +56,7 @@ const MANIFEST: &str = r#"{
 /// The same names, one identity version later: a different rig, same shape.
 const MANIFEST_OTHER: &str = r#"{
   "rig": { "name": "greet", "version": 2 },
-  "muscles": ["brow_l", "brow_r"],
+  "muscles": [{"name": "brow_l", "type": "f32"}, {"name": "brow_r", "type": "f32"}],
   "sensors_f": ["smile"],
   "sensors_i": []
 }"#;
@@ -104,7 +103,9 @@ fn stdout(output: &Output) -> String {
 }
 
 fn rig_of(text: &str) -> Rig {
-    cyberspine_manifest::from_json(text).expect("the test manifest is valid")
+    cyberspine_manifest::from_json(text)
+        .expect("the test manifest is valid")
+        .rig
 }
 
 /// The image the source is supposed to produce, straight from the library.
@@ -301,17 +302,11 @@ fn the_debug_build_writes_source_lines_that_name_their_rig() {
         "the line map covers every instruction"
     );
 
-    // §3.3 of asm.md: `FEXCITE brows` expands into one instruction per muscle, so
-    // pc 1 and pc 2 share a source position.
     let first = debug.line(0).expect("pc 0 has a position");
-    assert_eq!(first.line, 11, "FMOVI is on the eleventh line");
+    assert_eq!(first.line, 9, "FMOVI is on the ninth line");
     assert_eq!(first.column, 5, "and starts at the instruction column");
-    assert_eq!(
-        debug.line(1),
-        debug.line(2),
-        "a group expansion shares one line"
-    );
-    assert_eq!(debug.line(1).expect("pc 1").line, 12);
+    assert_eq!(debug.line(1).expect("pc 1").line, 10);
+    assert_eq!(debug.line(2).expect("pc 2").line, 11);
 }
 
 #[test]

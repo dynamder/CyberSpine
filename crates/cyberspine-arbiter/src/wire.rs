@@ -24,7 +24,10 @@ use crate::{Decision, InterruptEvent};
 pub const MAGIC: [u8; 4] = *b"CSPA";
 
 /// The protocol version this crate speaks.
-pub const VERSION: u16 = 2;
+///
+/// 3 added the per-load `params` of `Operation::Load`: an arbiter and a host
+/// only agree on a ruling when both spell every operation the same way.
+pub const VERSION: u16 = 3;
 
 /// The largest a single `source`, `note` or action reference may be.
 ///
@@ -193,6 +196,7 @@ pub fn decode<T: serde::de::DeserializeOwned>(payload: &[u8]) -> Result<T, WireE
 #[cfg(test)]
 mod tests {
     use super::{Kind, Rulings, WireCause, decode, encode};
+    use crate::{Completion, Decision, Operation, Params, Ruling, TicketId};
 
     #[test]
     fn a_structured_failure_survives_a_round_trip() {
@@ -211,6 +215,34 @@ mod tests {
         let decoded: Rulings = decode(payload).expect("the payload decodes");
 
         assert_eq!(decoded, rulings);
+    }
+
+    #[test]
+    fn a_load_survives_the_wire_with_and_without_bindings() {
+        let load = |params| Rulings {
+            decisions: vec![Decision {
+                ticket: TicketId::new(1),
+                ruling: Ruling {
+                    source: "test".into(),
+                    note: Box::default(),
+                    operations: vec![Operation::Load {
+                        action: "use.csa".into(),
+                        params,
+                    }],
+                    completion: Completion::Finished,
+                },
+            }],
+            failure: None,
+        };
+        let bound = load(Params::from_iter([("item", "sword")]));
+
+        for rulings in [bound.clone(), load(Params::default())] {
+            let mut bytes = Vec::new();
+            encode(Kind::Tick, &rulings, &mut bytes).expect("the frame encodes");
+            let (_, payload) = super::split(&bytes).expect("the frame splits");
+            let decoded: Rulings = decode(payload).expect("the payload decodes");
+            assert_eq!(decoded, rulings, "an empty binding is not a missing one");
+        }
     }
 }
 

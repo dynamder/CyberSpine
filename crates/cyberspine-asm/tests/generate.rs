@@ -33,7 +33,7 @@ fn loose_name(text: &str) -> Name {
 fn rig(muscles: &[&str], sensors_f: &[&str], sensors_i: &[&str]) -> Rig {
     let mut rig = Rig::new("test", 1);
     for name in muscles {
-        rig = rig.muscle(loose_name(name));
+        rig = rig.muscle_f(loose_name(name));
     }
     for name in sensors_f {
         rig = rig.sensor_f(loose_name(name));
@@ -140,7 +140,6 @@ fn names_resolve_to_the_spec_table_order() {
     let rig = rig(&["brow_l", "brow_r"], &["smile"], &["gaze_lock"]);
     let image = assemble_with(
         "\
-.group brows = brow_l, brow_r
 .var_f phase = 0.5
 .var_i state = -2
 .text
@@ -152,7 +151,7 @@ ISENSE i2, tick
 FVGET f4, phase
 IVGET i3, state
 FEXCITE brow_r, f1
-FEXCITE brows, f1
+FEXCITE brow_l, f1
 FLUSH
 HALT
 ",
@@ -184,7 +183,7 @@ HALT
 
     // The `imm` of each instruction is the physical index, in the order above.
     let imm: Vec<u32> = image.code().iter().map(|insn| insn.imm).collect();
-    assert_eq!(imm, vec![0, 2, 3, 0, 1, 0, 0, 1, 0, 1, 0, 0]);
+    assert_eq!(imm, vec![0, 2, 3, 0, 1, 0, 0, 1, 0, 0, 0]);
 
     let reloaded = VerifiedImage::from_bytes(&image.to_bytes()).expect("the loader must accept it");
     assert_eq!(
@@ -213,31 +212,6 @@ fn the_rig_order_decides_the_indices() {
 // ---------------------------------------------------------------------------
 // 3. group expansion
 // ---------------------------------------------------------------------------
-
-#[test]
-fn a_group_expands_to_one_excite_per_member() {
-    let rig = rig(&["a", "b"], &[], &[]);
-    let image = assemble_with(
-        "\
-.group g = a, b
-.text
-FEXCITE g, f1
-FLUSH
-HALT
-",
-        &rig,
-    );
-
-    assert_eq!(image.code().len(), 4);
-    assert_eq!(image.code()[0].op, OpCode::Fexcite);
-    assert_eq!(image.code()[0].imm, 0);
-    assert_eq!(image.code()[0].ra.get(), 1);
-    assert_eq!(image.code()[1].op, OpCode::Fexcite);
-    assert_eq!(image.code()[1].imm, 1);
-    assert_eq!(image.code()[1].ra.get(), 1);
-    assert_eq!(image.code()[2].op, OpCode::Flush);
-    assert_eq!(image.code()[3].op, OpCode::Halt);
-}
 
 // ---------------------------------------------------------------------------
 // 4. Labels and offsets
@@ -303,9 +277,6 @@ fn the_documented_example_assembles_and_reloads() {
 
 .rig \"rigs/live2d-standard.rig.json\"
 
-.group brows = brow_l, brow_r
-.group corners = mouth_corner_l, mouth_corner_r
-
 .text
 entry:
     ISENSE  i1, gaze_lock
@@ -316,7 +287,8 @@ entry:
     FMOVI   f3, 0.85
     FMOVI   f4, 0.90
 
-    FEXCITE brows, f1
+    FEXCITE brow_l, f1
+    FEXCITE brow_r, f1
     FLUSH
 wait_brow:
     FSENSE  f5, brow_raise
@@ -325,7 +297,8 @@ wait_brow:
     JMP     wait_brow
 L_brow_ok:
 
-    FEXCITE corners, f1
+    FEXCITE mouth_corner_l, f1
+    FEXCITE mouth_corner_r, f1
     FLUSH
 wait_smile:
     FSENSE  f5, smile
@@ -336,8 +309,10 @@ L_smile_ok:
 
     WAIT    2.0
 
-    FEXCITE brows, f2
-    FEXCITE corners, f2
+    FEXCITE brow_l, f2
+    FEXCITE brow_r, f2
+    FEXCITE mouth_corner_l, f2
+    FEXCITE mouth_corner_r, f2
     FLUSH
     WAIT    0.5
 L_done:
@@ -416,49 +391,12 @@ fn unknown_names_are_rejected_per_namespace() {
     ));
 }
 
-#[test]
-fn groups_are_only_legal_at_fexcite() {
-    let rig = rig(&["a"], &[], &[]);
-    let err = error_with(
-        "\
-.group g = a
-.text
-FSENSE f1, g
-HALT
-",
-        &rig,
-    );
-    assert!(
-        matches!(err, ImageGenError::GroupOutsideExcite { .. }),
-        "unexpected error: {err}"
-    );
-}
-
-#[test]
-fn group_members_must_be_rig_muscles() {
-    let err = generation_error(".group g = missing\n.text\nHALT\n");
-    assert!(
-        matches!(err, ImageGenError::UnknownGroupMember { .. }),
-        "unexpected error: {err}"
-    );
-}
-
-#[test]
-fn a_group_name_cannot_collide_with_a_muscle() {
-    let rig = rig(&["a"], &[], &[]);
-    let err = error_with(".group a = a\n.text\nHALT\n", &rig);
-    assert!(
-        matches!(err, ImageGenError::GroupNameCollision { .. }),
-        "unexpected error: {err}"
-    );
-}
-
 /// A `Rig` built in code never passes through the manifest parser, but
 /// `generate_image` still owes the loader a legal image
 /// (`docs/binfmt.md` §9.2 M1 / M2 / M5).
 #[test]
 fn a_rig_that_would_produce_an_illegal_image_is_refused() {
-    let reserved = Rig::new("r", 1).muscle(n("dt"));
+    let reserved = Rig::new("r", 1).muscle_f(n("dt"));
     assert!(matches!(
         body_with(".text\nHALT\n", &reserved),
         Err(ImageGenError::Rig(RigError::ReservedName { .. }))
@@ -474,7 +412,7 @@ fn a_rig_that_would_produce_an_illegal_image_is_refused() {
     // the type that carries a rig name cannot hold it.
     assert!(Name::new("9bad").is_err());
 
-    let repeated = Rig::new("r", 1).muscle(n("m")).sensor_f(n("m"));
+    let repeated = Rig::new("r", 1).muscle_f(n("m")).sensor_f(n("m"));
     assert!(matches!(
         body_with(".text\nHALT\n", &repeated),
         Err(ImageGenError::Rig(RigError::DuplicateName { .. }))
@@ -488,7 +426,7 @@ fn duplicate_declarations_are_rejected() {
     for body in [
         ".var_f v = 0.0\n.var_f v = 1.0\n.text\nHALT\n",
         ".var_i v = 0\n.var_i v = 1\n.text\nHALT\n",
-        ".group g = a\n.group g = a\n.text\nHALT\n",
+        ".var_s g = \"a\"\n.var_s g = \"b\"\n.text\nHALT\n",
     ] {
         let err = error_with(body, &rig);
         assert_eq!(
@@ -510,7 +448,7 @@ fn reserved_names_are_rejected_in_the_tables_the_source_still_owns() {
     for body in [
         ".var_f dt = 0.0\n.text\nHALT\n",
         ".var_i tick = 0\n.text\nHALT\n",
-        ".group dt = a\n.text\nHALT\n",
+        ".var_s dt = \"x\"\n.text\nHALT\n",
     ] {
         let err = error_with(body, &rig);
         assert!(

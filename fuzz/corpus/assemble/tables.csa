@@ -3,7 +3,6 @@
 .fuel 4096
 .max_wait 600.0
 
-.group brows = brow_l, brow_r
 .var_f phase = 0.5
 .var_i state = -2
 
@@ -16,7 +15,8 @@ entry:
     ISENSE i2, tick
     FVGET f4, phase
     IVGET i3, state
-    FEXCITE brows, f1
+    FEXCITE brow_l, f1
+    FEXCITE brow_r, f1
     FLUSH
     WAIT 0.5
     HALT

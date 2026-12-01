@@ -170,10 +170,19 @@ jobs:
             esac
           done
 
-          gh label create nightly --description "opened by the nightly workflow" \
-            --color BFD4F2 --force >/dev/null 2>&1 || true
-          number=$(gh issue list --repo "$REPO" --label nightly --state open \
-            --json number --jq '.[0].number // empty')
+          # The issue is the signal; the label is only how it is found again.
+          # Creating a label needs a scope the workflow token may lack, and a
+          # router that dies here is exactly the silent red run this job exists
+          # to prevent, so a failure is a warning and dedup goes by title.
+          if ! gh label create nightly --description "opened by the nightly workflow" \
+            --color BFD4F2 --force >/dev/null; then
+            echo "::warning::could not create the nightly label; the issue opens unlabelled"
+          fi
+
+          title="nightly: the run is not green"
+          number=$(gh issue list --repo "$REPO" --state open --limit 100 \
+            --json number,title \
+            --jq ".[] | select(.title == \"$title\") | .number" | head -1)
 
           if [ "$failed" = 0 ]; then
             if [ -n "$number" ]; then
@@ -200,7 +209,12 @@ jobs:
 
           if [ -n "$number" ]; then
             gh issue comment "$number" --repo "$REPO" --body-file body.md
-          else
-            gh issue create --repo "$REPO" --title "nightly: the run is not green" \
-              --label nightly --body-file body.md
+            exit 0
           fi
+
+          label_args=()
+          if gh label list --repo "$REPO" --json name --jq '.[].name' | grep -qx nightly; then
+            label_args=(--label nightly)
+          fi
+          gh issue create --repo "$REPO" --title "$title" --body-file body.md \
+            "${label_args[@]}"

@@ -55,7 +55,7 @@ P3 的推论：**本格式里唯一存在的 padding 是"固定头凑够 8 的�
 [0        .. 96)                  96       固定头（§4）
 [96       .. 96+8N)               8N       代码段：N = header.code_len 条指令（§5）
 [..       ..  ..)                 可变     元数据表（§6），顺序固定：
-                                            muscles → sensors_f → sensors_i → vars_f → vars_i → reasons
+                                            muscles → sensors_f → sensors_i → vars_f → vars_i → vars_s → reasons
 [..       ..  file_len-32)        可变     debug 段（§6.7）：仅当 `flags` 的 `HAS_DEBUG` 置位
 [file_len-32 .. file_len)         32       content_hash = blake3(前面全部字节)（§7）
 ```
@@ -87,7 +87,7 @@ P3 的推论：**本格式里唯一存在的 padding 是"固定头凑够 8 的�
 | 36 | 4 | `var_f_count` | u32 | 实例浮点变量数（`isa.md` §2.4） |
 | 40 | 4 | `var_i_count` | u32 | 实例整数变量数 |
 | 44 | 4 | `hz` | u32 | tick 率，**必须 > 0**。`dt = 1/hz`（§6.1） |
-| 48 | 4 | `reserved_b` | u32 | 必须为 0（原 `cycles_per_tick`，周期预算已退役） |
+| 48 | 4 | `var_s_count` | u32 | 字符串变量数（v2；v1 这里是已退役的 `reserved_b`） |
 | 52 | 4 | `fuel` | u32 | 每次恢复的指令预算（§7）。v1 缺省 **4096**。0 是合法值 |
 | 56 | 4 | `max_wait_bits` | u32 | `f32::from_bits` 得到的单次 `WAIT` 上界，缺省 600.0；必须非负有限 |
 | 60 | 4 | `reason_count` | u32 | reason 模板数（§6.6）；没有 `INTR` 的镜像写 0 |
@@ -124,7 +124,7 @@ P3 的推论：**本格式里唯一存在的 padding 是"固定头凑够 8 的�
 
 ## 6. 元数据表
 
-六张表，**顺序固定、零间隙**、元素数与固定头里的 count 一致。
+七张表，**顺序固定、零间隙**、元素数与固定头里的 count 一致。
 表内**没有长度前缀**，长度由逐元素解析得出。
 表的顺序就是**物理下标**：`imm` 里的整数直接索引这些表，也直接索引后端自己的数组（`isa.md` §13.2）。这些表由 manifest 生成（`asm.md` §3.3）。
 
@@ -144,15 +144,14 @@ P3 的推论：**本格式里唯一存在的 padding 是"固定头凑够 8 的�
 ### 6.2 `muscles` — `muscle_count` 项
 
 ```
-muscle := 名字
+muscle := 名字  类型(u8)      # 0=f32 1=i32 2=string
 ```
 
-**下标即 muscle id**，也即每实例 pending/published values / mask 的下标。表内顺序是**程序语义的一部分**。
+**下标即 muscle id**，也即每实例 `pending`/`published` 的下标。表内顺序是**程序语义的一部分**。
 
-> **读回不变量（硬性）**：对每个 `m < muscle_count`，`sensors_f[m]` 必须是 `muscles[m]` 的读回通道，
-> 即 `name` **逐字节相同**且 `src == MUSCLE`。
-> 于是 `FSENSE rd, mouth_open` 与 `FEXCITE mouth_open, ra` 的 `imm` 是**同一个整数**，
-> 装配时不需要"肌肉 ↔ 读回 sensor"的映射表，运行期也不需要一层间接。
+> **读回不变量（硬性）**：按肌肉顺序扫描，第 k 个 f32 肌肉必须对应 `sensors_f[k]`，
+> 第 k 个 i32 肌肉必须对应 `sensors_i[k]`，`name` **逐字节相同**且 `src == MUSCLE`。
+> string 肌肉没有读回。读回按**类型 rank** 编号，不再是肌肉 id。
 
 ### 6.3 `sensors_f` / `sensors_i` — `sensor_f_count` / `sensor_i_count` 项
 
@@ -162,7 +161,7 @@ sensor := 名字  源类型(u8)
 
 | `src` | 名称 | 合法位置 | 含义 |
 |---|---|---|---|
-| 0 | `MUSCLE` | 仅 `sensors_f`，且仅 `index < muscle_count` | 该肌肉当前值的读回（后端推进后的值） |
+| 0 | `MUSCLE` | 对应类型 sensor 表的前缀，且 `index <` 该类型肌肉数 | 该肌肉当前值的读回（后端推进后的值） |
 | 1 | `BACKEND` | 两者皆可 | 后端可观测量，按名字绑定 |
 | 2 | `BUILTIN_DT` | 仅 `sensors_f`，至多一个 | 内置 `dt`（`isa.md` §4.7） |
 | 3 | `BUILTIN_TICK` | 仅 `sensors_i`，至多一个 | 内置 `tick`（`isa.md` §4.7） |
@@ -170,26 +169,33 @@ sensor := 名字  源类型(u8)
 `MUSCLE` 项的出现位置与名字由读回不变量强制，加载期逐项比对。
 `dt` / `tick` **不占魔法下标**：它们就是普通表项，所以代码里没有"内置 sensor 排第几"这种隐含约定。
 
-### 6.4 `vars_f` / `vars_i` — `var_f_count` / `var_i_count` 项
+### 6.4 `vars_f` / `vars_i` / `vars_s` — `var_f_count` / `var_i_count` / `var_s_count` 项
 
 ```
-var_f := 名字  初值(u32 = f32 位模式)
-var_i := 名字  初值(i32)
+var_f := 名字  初值(u32 = f32 位模式)  flags(u8)
+var_i := 名字  初值(i32)               flags(u8)
+var_s := 名字  文本(NUL 结尾 UTF-8)    flags(u8)
 ```
 
-- 浮点与整数是**两个独立 id 空间**，各自 0 基址（`isa.md` §4.7）。
+- 浮点、整数、字符串是**三个 id 空间**，各自 0 基址；名字在三张表之间必须唯一（宿主按名字注入输入）。
 - 初值按**位模式**存储，因此可以嵌入任意 f32（含 NaN / ±Inf / 非规格化数），与 `FMOVI` 同理。
+- `flags`：bit0 = `INPUT`，bit1 = `HAS_DEFAULT`；其余位必须为 0。
+  - 非输入变量：`flags = 0`，初值就是固定值。
+  - 必需输入：`INPUT=1, HAS_DEFAULT=0`，初值必须是该类型的规范零（`+0.0` / `0` / 空串）。
+  - 可覆盖输入：`INPUT=1, HAS_DEFAULT=1`，初值是默认值。
+- `vars_s` 的文本是任意 UTF-8（可空），上限 4096 字节；`SEXCITE` 通过 16 位下标读它。
 - 变量随实例结束消亡；跨动作存活的状态用永不 `HALT` 的实例表达（`isa.md` §2.4），不要引入全局变量。
 
 ### 6.5 索引语义
 
 | 表 | `imm` 的含义 | 相关指令 |
 |---|---|---|
-| `muscles` | muscle id | `FEXCITE` |
+| `muscles` | muscle id | `FEXCITE` / `IEXCITE` / `SEXCITE`（高 16 位） |
 | `sensors_f` | 浮点 sensor id | `FSENSE` |
 | `sensors_i` | 整数 sensor id | `ISENSE` |
 | `vars_f` | 浮点变量 id | `FVGET` / `FVSET` |
 | `vars_i` | 整数变量 id | `IVGET` / `IVSET` |
+| `vars_s` | 字符串变量 id | `SEXCITE`（低 16 位） |
 | `reasons` | reason 模板 id | `INTR` |
 
 这些表就是 `imm` 的全部来源。`imm` 里存的**已经是物理下标**——装配期由 manifest 或源码解析（`isa.md` §13.2），加载期不再做任何重写。
@@ -201,7 +207,7 @@ reason := 一个或多个字节的 UTF-8，后跟一个 0x00 终止字节
 ```
 
 - **不是名字**：名字的标识符规则（§6.1）不适用。允许空格、标点与非 ASCII；只要求非空、合法 UTF-8、不超过 4 KiB（`MAX_REASON_LEN`）。
-- 内容是 `INTR` 的**原因模板**：字面文本 + `{fN}` / `{iN}` / `{vf:下标}` / `{vi:下标}` 占位符；`{{` / `}}` 是字面大括号（`asm.md` §4.4）。
+- 内容是 `INTR` 的**原因模板**：字面文本 + `{fN}` / `{iN}` / `{vf:下标}` / `{vi:下标}` / `{vs:下标}` 占位符；`{{` / `}}` 是字面大括号（`asm.md` §4.4）。
 - 存储形式**只允许下标**引用变量；变量名在装配期已被改写。加载期重新解析模板并检查所有下标（M7）。
 - 相同模板由装配器去重；加载器不要求表内唯一——那是写作者的规范形式（§8），不是可读性规则。
 - 模板不参与 VM 的任何计算；渲染是宿主在挂起瞬间的工作（`isa.md` §4.8）。
@@ -252,7 +258,7 @@ content_hash = blake3(file[0 .. file_len - 32])
 这是**构造性**保证，不靠额外的"规范化"步骤：
 
 1. 布局全推导（P3）：没有偏移字段、没有长度字段、没有对齐间隙可供写作者自由发挥。
-2. 六张表的顺序与元素顺序都被程序语义固定。
+2. 七张表的顺序与元素顺序都被程序语义固定。
 3. 名字唯一（§9.2 M2），因此不存在"同一张表两种排列"。
 4. 未使用字段必须为 0（§9.3 I2）。
 5. debug 段（若存在）的标签按名字递增，`line_map` 恰好 `code_len` 项。
@@ -276,9 +282,9 @@ content_hash = blake3(file[0 .. file_len - 32])
 | C0 | **文件总长上限**：`MAX_IMAGE_LEN = 4 MiB`。在任何解析、任何分配之前检查；写入器（`cyberspine-store`）在落盘前执行同一上限，超限不产生文件 |
 | C1 | `file_len ≥ 136`；`magic` 匹配；`file_len` 精确等于实际字节数 |
 | C2 | `format_version` 的 **major** 必须相等（不等即拒绝）；**minor** 不等时，`major != 0` 发**警告**并继续、`major == 0` 拒绝；**patch 不参与判定**。`isa_version` 必须相等 |
-| C3 | `flags` 只允许 bit 0（`HAS_DEBUG`），其余位为 0；`reserved_a`、`reserved0`、`reserved_b` 全为 0（offset 60 已是 `reason_count`，不再是保留区）。`rig_fingerprint` 不在此列：它可以是任意 32 字节，全 0 表示未绑定 |
+| C3 | `flags` 只允许 bit 0（`HAS_DEBUG`），其余位为 0；`reserved_a`、`reserved0` 全为 0（offset 48 是 `var_s_count`，offset 60 是 `reason_count`）。`rig_fingerprint` 不在此列：它可以是任意 32 字节，全 0 表示未绑定 |
 | C4 | `hz > 0`；`max_wait_bits` 是非负有限 f32 |
-| C5 | **计数 sanity**：由各 count 与 `code_len` 导出的**最小总长下界**（每条指令 8 字节；每个表项按自己的行宽：muscle 2、sensor 3、`var_f`/`var_i` 6、reason 2 字节）必须 ≤ `file_len`。**必须在分配任何 `Vec` 之前执行** |
+| C5 | **计数 sanity**：由各 count 与 `code_len` 导出的**最小总长下界**（每条指令 8 字节；每个表项按自己的行宽：muscle 3（名字 + 类型）、sensor 3、`var_f`/`var_i` 7、`var_s` 4、reason 2 字节）必须 ≤ `file_len`。**必须在分配任何 `Vec` 之前执行** |
 | C6 | `content_hash` 与 `blake3(file[..file_len-32])` 相等 |
 | C7 | 解析后游标**精确**停在 `file_len - 32`：没有 debug 段时是元数据表的终点，有 debug 段时是它的终点（哈希之前不允许尾随字节） |
 | C8 | `code_len ≥ 1` 且 `code[code_len-1]` 是 `HALT` |
@@ -352,17 +358,17 @@ content_hash = blake3(file[0 .. file_len - 32])
 | 扩固定头字段 | 只能用 `reserved` 区；固定头长度**必须保持 8 的倍数** |
 
 **关于 `major == 0`：** semver 在 1.0 之前不作任何兼容承诺，所以此时 minor 不等也是拒绝而不是警告。
-当前格式是 `1.1.0`，这条规则处于休眠状态，但它被实现并有测试覆盖——第一个 `0.x` 格式不必重新发现它。
+当前格式是 `2.0.0`，这条规则处于休眠状态，但它被实现并有测试覆盖——第一个 `0.x` 格式不必重新发现它。
 
 **历史：** 本格式从未发布过 1.0 之前的版本，因此加载器**不接受任何更老的 minor**：
 "旧加载器按 minor 拒绝"这类兼容故事没有对象可验证。offset 64 的 32 字节从"必须为 0 的保留区"
-变成 rig 指纹时，格式直接定版为 `1.0.0`；旧加载器若存在，会在 C3（保留区非零）上拒绝它。
-`1.1.0` 追加了 debug 段（§6.7），由 `flags` 的 bit 0 标记；不认这一位的加载器会在 C3 上拒绝它，
-认了但没实现 C9 的加载器会在 C7 上拒绝它——两条都是真实规则，不是版本号的推断。
+变成 rig 指纹时，格式直接定版为 `1.0.0`。`1.1.0` 追加了 debug 段（§6.7），由 `flags` 的 bit 0
+标记。**`2.0.0`** 把肌肉表改成 `名字 + 类型`、给 `vars_f`/`vars_i` 加 `flags` 字节、追加 `vars_s`
+表，并把 offset 48 的 `reserved_b` 改成 `var_s_count`；固定头仍是 96 字节，代码段仍从 96 开始。
+旧 v1 镜像在 C2 的 major 检查上被拒绝。
 
 **预发布状态：** offset 60 从 `reserved1` 变成 `reason_count`、`reasons` 表追加在 `vars_i` 之后，
-都发生在这份格式发布之前。格式号因此仍保持 `1.0.0`，也没有旧镜像兼容分支——现在不欠任何兼容债，
-第一次发布之后才按上面的表执行。
+都发生在这些格式发布之前。没有旧镜像兼容分支——现在不欠任何兼容债。
 
 ---
 
@@ -394,7 +400,7 @@ content_hash = blake3(file[0 .. file_len - 32])
 | 本文件的要素 | `binrw` 表达 |
 |---|---|
 | 固定头整体 | 一个 `#[binrw] #[brw(little, magic = b"CSPX")]` 的结构体，字段顺序**严格**按 §4 的表 |
-| 六张表 | 同一结构体内依次排列的 `Vec<T>` 字段，`#[br(count = <固定头字段>)]`，写侧不输出长度 |
+| 七张表 | 同一结构体内依次排列的 `Vec<T>` 字段，`#[br(count = <固定头字段>)]`，写侧不输出长度 |
 | 名字（§6.1） | `binrw::NullString`（NUL 结尾，内建，读写对称，无需自写编解码） |
 | 哈希（§7） | 尾部 `#[br(count = 32)] Vec<u8>`；校验在结构体之外对原始字节做 blake3 |
 | 对齐（§4.1） | **不用**任何对齐指令。固定头 96 字节这一事实本身就是全部对齐保证 |
@@ -406,4 +412,4 @@ content_hash = blake3(file[0 .. file_len - 32])
    否则 C5 形同虚设（`binrw` 会按 `count` 预分配）。
 2. `binrw` 的 `align_before` / `pad_size_to` / `seek_before` **在 v1 里一个都不使用**。
    它们是为将来出现真正的定长/对齐数据结构准备的；现在用上只会制造非规范的第二编码。
-3. 周期计费表已退役，`reserved_a`/`reserved_b` 字段必须为 0（见 §4）。
+3. 周期计费表已退役；`reserved_a` 字段必须为 0（见 §4）。

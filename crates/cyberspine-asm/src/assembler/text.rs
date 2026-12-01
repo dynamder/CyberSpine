@@ -38,6 +38,8 @@ pub enum AsmOperand {
     Target(SmolStr),
     /// A quoted reason template, interned into the image's reason table.
     Text(SmolStr),
+    /// A `.var_s` reference, the second half of `SEXCITE`'s packed immediate.
+    StrVar(SmolStr),
 }
 
 impl AsmOperand {
@@ -63,6 +65,10 @@ impl AsmOperand {
 
     pub fn new_text(text: SmolStr) -> Self {
         Self::Text(text)
+    }
+
+    pub fn new_str_var(name: SmolStr) -> Self {
+        Self::StrVar(name)
     }
 }
 

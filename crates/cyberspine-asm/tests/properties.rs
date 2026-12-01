@@ -11,13 +11,15 @@ use proptest::prelude::*;
 
 const MANIFEST: &str = r#"{
   "rig": { "name": "probe", "version": 1 },
-  "muscles": ["m0"],
+  "muscles": [{"name": "m0", "type": "f32"}],
   "sensors_f": [],
   "sensors_i": []
 }"#;
 
 fn rig() -> Rig {
-    cyberspine_manifest::from_json(MANIFEST).expect("the fixture manifest parses")
+    cyberspine_manifest::from_json(MANIFEST)
+        .expect("the fixture manifest parses")
+        .rig
 }
 
 proptest! {

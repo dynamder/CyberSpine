@@ -48,7 +48,7 @@ const OFF_SENSOR_I_COUNT: usize = 32;
 const OFF_VAR_F_COUNT: usize = 36;
 const OFF_VAR_I_COUNT: usize = 40;
 const OFF_HZ: usize = 44;
-const OFF_RESERVED_B: usize = 48;
+const OFF_VAR_S_COUNT: usize = 48;
 const OFF_FUEL: usize = 52;
 const OFF_MAX_WAIT: usize = 56;
 const OFF_RIG: usize = 64;
@@ -129,13 +129,21 @@ fn a_populated_image_round_trips() {
         insn(OpCode::Yield, 0, 0, 0),
         insn(OpCode::Halt, 0, 0, 0),
     ]);
-    image.push_muscle(&n("mouth_open"));
+    image.push_muscle(&n("mouth_open"), cyberspine_core::rig::MuscleType::F32);
     image.push_sensor_f(&n("dt"), SensorSource::BuiltinDt);
     image.push_sensor_f(&n("pressure"), SensorSource::Backend);
     image.push_sensor_i(&n("tick"), SensorSource::BuiltinTick);
     image.push_sensor_i(&n("errors"), SensorSource::Backend);
-    image.push_var_f(&n("gain"), 0.5);
-    image.push_var_i(&n("count"), -7);
+    image.push_var_f(
+        &n("gain"),
+        0.5,
+        cyberspine_core::binfmt::image::VarFlags::NONE,
+    );
+    image.push_var_i(
+        &n("count"),
+        -7,
+        cyberspine_core::binfmt::image::VarFlags::NONE,
+    );
     image.header_mut().layer = 3;
     image.header_mut().fuel = 1234;
 
@@ -162,7 +170,11 @@ fn float_var_initial_values_round_trip_bit_for_bit() {
 
     let mut image = Image::halt_only();
     for (i, bits) in cases.iter().enumerate() {
-        image.push_var_f(&n(&format!("v{i}")), f32::from_bits(*bits));
+        image.push_var_f(
+            &n(&format!("v{i}")),
+            f32::from_bits(*bits),
+            cyberspine_core::binfmt::image::VarFlags::NONE,
+        );
     }
 
     let loaded = VerifiedImage::from_bytes(&image.to_bytes()).expect("a well-formed image");
@@ -222,12 +234,16 @@ fn c2_a_different_major_is_refused() {
     let image = Image::halt_only();
 
     // A different major is a different layout, so it must not be guessed at.
-    // 2.0.0 packs to `2 << 11`.
-    let wrong_major = forge(&image, &[(OFF_FORMAT_VERSION, &(2u16 << 11).to_le_bytes())]);
-    assert!(matches!(
-        reject(&wrong_major),
-        LoadError::UnsupportedFormatVersion { declared } if declared == 2 << 11
-    ));
+    for major in [1u16, 3] {
+        let wrong_major = forge(
+            &image,
+            &[(OFF_FORMAT_VERSION, &(major << 11).to_le_bytes())],
+        );
+        assert!(matches!(
+            reject(&wrong_major),
+            LoadError::UnsupportedFormatVersion { declared } if declared == major << 11
+        ));
+    }
 }
 
 #[test]
@@ -242,7 +258,7 @@ fn c2_a_newer_minor_is_reported_but_not_refused() {
         &image,
         &[(
             OFF_FORMAT_VERSION,
-            &((1u16 << 11) | (7u16 << 6)).to_le_bytes(),
+            &((2u16 << 11) | (7u16 << 6)).to_le_bytes(),
         )],
     );
     let loaded = VerifiedImage::from_bytes_with(&bytes, &mut diagnostics)
@@ -263,10 +279,7 @@ fn c2_a_patch_bump_is_not_even_a_diagnostic() {
     let mut diagnostics = Diagnostics::default();
     let bytes = forge(
         &image,
-        &[(
-            OFF_FORMAT_VERSION,
-            &((1u16 << 11) | (1u16 << 6) | 9).to_le_bytes(),
-        )],
+        &[(OFF_FORMAT_VERSION, &((2u16 << 11) | 9).to_le_bytes())],
     );
     VerifiedImage::from_bytes_with(&bytes, &mut diagnostics).expect("a patch bump is readable");
     assert!(
@@ -280,30 +293,26 @@ fn c2_a_patch_bump_is_not_even_a_diagnostic() {
 fn c2_isa_version_is_accepted_only_in_the_supported_set() {
     let image = Image::halt_only();
 
-    // 1 is the current version — the ISA is not frozen yet, so `FLUSH` and the
-    // retirement of the cycle table did not step it — and a file carrying it
-    // must load.
-    let current = forge(&image, &[(OFF_ISA_VERSION, &1u16.to_le_bytes())]);
+    // 2 is the current version: typed muscles and string excite stepped it.
+    let current = forge(&image, &[(OFF_ISA_VERSION, &2u16.to_le_bytes())]);
     assert!(
         VerifiedImage::from_bytes(&current).is_ok(),
-        "isa_version = 1 is the current version and must be accepted"
+        "isa_version = 2 is the current version and must be accepted"
     );
 
-    let newer = forge(&image, &[(OFF_ISA_VERSION, &2u16.to_le_bytes())]);
+    let newer = forge(&image, &[(OFF_ISA_VERSION, &3u16.to_le_bytes())]);
     assert!(matches!(
         reject(&newer),
-        LoadError::UnsupportedIsaVersion { found: 2 }
+        LoadError::UnsupportedIsaVersion { found: 3 }
     ));
 }
 
 #[test]
 fn c3_every_reserved_field_must_be_zero() {
-    // "Undefined bits are refused, not ignored" — each of the four still-reserved
-    // regions is checked, because each is a place a future version could put
-    // something this loader would otherwise misread. `reserved_a` and
-    // `reserved_b` are where the retired cycle table used to live. Offset 60 is
-    // no longer reserved: it is `reason_count`. The last 32 header bytes are the
-    // rig fingerprint.
+    // "Undefined bits are refused, not ignored" — each still-reserved region is
+    // checked. Offset 48 is `var_s_count` in v2 (it was the retired
+    // `reserved_b`), offset 60 is `reason_count`, and the last 32 header bytes
+    // are the rig fingerprint.
     let image = Image::halt_only();
 
     for (offset, field, width, bit) in [
@@ -312,7 +321,6 @@ fn c3_every_reserved_field_must_be_zero() {
         // still-undefined bit is where "unknown bits are refused" is measured.
         (OFF_FLAGS, "flags", 2, 0b10),
         (OFF_RESERVED0, "reserved0", 2, 1),
-        (OFF_RESERVED_B, "reserved_b", 4, 1),
     ] {
         let mut patch = vec![0u8; width];
         patch[0] = bit;
@@ -329,7 +337,7 @@ fn c3_every_reserved_field_must_be_zero() {
 #[test]
 fn a_rig_fingerprint_survives_the_round_trip() {
     let rig = cyberspine_core::rig::Rig::new("test-rig", 1)
-        .muscle(n("mouth"))
+        .muscle_f(n("mouth"))
         .sensor_f(n("blink"))
         .sensor_i(n("gaze"));
     let fingerprint = rig.fingerprint();
@@ -404,12 +412,13 @@ fn c5_is_computed_in_u64_so_the_bound_does_not_wrap() {
             (OFF_SENSOR_I_COUNT, &max),
             (OFF_VAR_F_COUNT, &max),
             (OFF_VAR_I_COUNT, &max),
+            (OFF_VAR_S_COUNT, &max),
         ],
     );
 
     match reject(&bytes) {
         LoadError::CountsExceedFileLen { lower_bound, .. } => {
-            let per_table = 2 + 3 + 3 + 6 + 6;
+            let per_table = 3 + 3 + 3 + 7 + 7 + 4;
             assert_eq!(
                 lower_bound,
                 96 + 8 * u32::MAX as u64 + 32 + per_table * u32::MAX as u64,
@@ -484,8 +493,11 @@ fn m1_an_empty_name_is_refused() {
     // for an empty one. A longer valid name supplies that slack; without it C5
     // fires and this test would be measuring the wrong rule.
     let mut image = Image::halt_only();
-    image.push_muscle(&n("a_reasonably_long_name"));
-    image.push_muscle(&raw_name(""));
+    image.push_muscle(
+        &n("a_reasonably_long_name"),
+        cyberspine_core::rig::MuscleType::F32,
+    );
+    image.push_muscle(&raw_name(""), cyberspine_core::rig::MuscleType::F32);
 
     assert!(matches!(
         reject(&image.to_bytes()),
@@ -502,7 +514,7 @@ fn m1_a_name_that_is_not_an_ascii_identifier_is_refused() {
     // that can look identical while differing is a hazard worth excluding.
     for bad in ["9lives", "with-dash", "with space", "café", "a.b"] {
         let mut image = Image::halt_only();
-        image.push_muscle_only(&raw_name(bad));
+        image.push_muscle_only(&raw_name(bad), cyberspine_core::rig::MuscleType::F32);
         match reject(&image.to_bytes()) {
             LoadError::NameNotAnIdentifier { name, .. } => assert_eq!(name, bad),
             other => panic!("{bad:?} was not refused as a non-identifier: {other}"),
@@ -512,8 +524,8 @@ fn m1_a_name_that_is_not_an_ascii_identifier_is_refused() {
     // The legal edge of the same rule: `_` is a valid identifier on its own, and
     // digits are fine after the first character.
     let mut image = Image::halt_only();
-    image.push_muscle(&n("_"));
-    image.push_muscle(&n("_9x"));
+    image.push_muscle(&n("_"), cyberspine_core::rig::MuscleType::F32);
+    image.push_muscle(&n("_9x"), cyberspine_core::rig::MuscleType::F32);
     assert!(
         VerifiedImage::from_bytes(&image.to_bytes()).is_ok(),
         "'_' and '_9x' are valid identifiers"
@@ -524,8 +536,8 @@ fn m1_a_name_that_is_not_an_ascii_identifier_is_refused() {
 fn m2_a_repeated_name_within_one_table_is_refused() {
     // Ambiguity at bind time: two muscles called "jaw" cannot be told apart.
     let mut image = Image::halt_only();
-    image.push_muscle(&n("jaw"));
-    image.push_muscle(&n("jaw"));
+    image.push_muscle(&n("jaw"), cyberspine_core::rig::MuscleType::F32);
+    image.push_muscle(&n("jaw"), cyberspine_core::rig::MuscleType::F32);
 
     match reject(&image.to_bytes()) {
         LoadError::DuplicateName {
@@ -547,7 +559,11 @@ fn m2_a_repeated_name_within_one_table_is_refused() {
 fn m2_is_linear_enough_for_a_large_table() {
     let mut image = Image::halt_only();
     for index in 0..40_000 {
-        image.push_var_f(&n(&format!("v{index}")), 0.0);
+        image.push_var_f(
+            &n(&format!("v{index}")),
+            0.0,
+            cyberspine_core::binfmt::image::VarFlags::NONE,
+        );
     }
     let bytes = image.to_bytes();
 
@@ -563,14 +579,37 @@ fn m2_is_linear_enough_for_a_large_table() {
 
 #[test]
 fn m2_names_are_only_unique_within_a_table() {
-    // The five name tables are five separate namespaces (§6.5), so the same name may
-    // appear in two of them — and does, in the read-back invariant.
+    // Variables are their own namespace, so a variable may share a name with a
+    // muscle or a sensor. The three *var* tables, however, are one namespace:
+    // the host addresses an input by name.
     let mut image = Image::halt_only();
-    image.push_muscle(&n("shared"));
+    image.push_muscle(&n("shared"), cyberspine_core::rig::MuscleType::F32);
     image.push_sensor_i(&n("shared"), SensorSource::Backend);
-    image.push_var_f(&n("shared"), 0.0);
-    image.push_var_i(&n("shared"), 0);
+    image.push_var_f(
+        &n("shared"),
+        0.0,
+        cyberspine_core::binfmt::image::VarFlags::NONE,
+    );
     assert!(VerifiedImage::from_bytes(&image.to_bytes()).is_ok());
+
+    let mut duplicate = Image::halt_only();
+    duplicate.push_var_f(
+        &n("shared"),
+        0.0,
+        cyberspine_core::binfmt::image::VarFlags::NONE,
+    );
+    duplicate.push_var_i(
+        &n("shared"),
+        0,
+        cyberspine_core::binfmt::image::VarFlags::NONE,
+    );
+    assert!(matches!(
+        reject(&duplicate.to_bytes()),
+        LoadError::DuplicateName {
+            table: Table::VarsI,
+            ..
+        }
+    ));
 }
 
 #[test]
@@ -578,12 +617,12 @@ fn m3_sensor_f_count_must_cover_every_muscle() {
     // One muscle, no read-back sensor: the invariant in §6.2 has nothing to
     // point at.
     let mut image = Image::halt_only();
-    image.push_muscle_only(&n("jaw"));
+    image.push_muscle_only(&n("jaw"), cyberspine_core::rig::MuscleType::F32);
 
     assert!(matches!(
         reject(&image.to_bytes()),
-        LoadError::SensorFCountBelowMuscleCount {
-            muscle_count: 1,
+        LoadError::SensorFCountBelowReadbacks {
+            readbacks: 1,
             sensor_f_count: 0
         }
     ));
@@ -592,11 +631,12 @@ fn m3_sensor_f_count_must_cover_every_muscle() {
 #[test]
 fn m4_a_readback_sensor_must_carry_the_same_name() {
     let mut image = Image::halt_only();
-    image.push_muscle_only(&n("jaw"));
+    image.push_muscle_only(&n("jaw"), cyberspine_core::rig::MuscleType::F32);
     image.push_sensor_f(&n("jaw_"), SensorSource::Muscle);
 
     match reject(&image.to_bytes()) {
         LoadError::ReadbackNameMismatch {
+            table: Table::SensorsF,
             index: 0,
             muscle,
             sensor,
@@ -613,12 +653,13 @@ fn m4_a_readback_sensor_must_be_sourced_from_the_muscle() {
     // Same name, wrong channel: FSENSE and FEXCITE would then disagree about
     // which integer means "jaw".
     let mut image = Image::halt_only();
-    image.push_muscle_only(&n("jaw"));
+    image.push_muscle_only(&n("jaw"), cyberspine_core::rig::MuscleType::F32);
     image.push_sensor_f(&n("jaw"), SensorSource::Backend);
 
     assert!(matches!(
         reject(&image.to_bytes()),
         LoadError::ReadbackSourceMismatch {
+            table: Table::SensorsF,
             index: 0,
             found: SensorSource::Backend
         }
@@ -628,10 +669,10 @@ fn m4_a_readback_sensor_must_be_sourced_from_the_muscle() {
 #[test]
 fn m5_an_undefined_source_byte_is_refused() {
     let mut image = Image::halt_only();
-    image.push_muscle(&n("a"));
+    image.push_muscle(&n("a"), cyberspine_core::rig::MuscleType::F32);
     let mut bytes = image.to_bytes();
     // sensors_f[0]'s src byte: after the header, the code, and both names.
-    let src = HEADER_LEN + INSN_LEN + 2 + 2;
+    let src = HEADER_LEN + INSN_LEN + 3 + 2;
     bytes[src] = 9;
     let end = bytes.len() - HASH_LEN;
     let digest = blake3::hash(&bytes[..end]);
@@ -696,7 +737,7 @@ fn m5_builtin_dt_and_tick_are_single_and_table_specific() {
 fn m6_muscle_readback_is_only_legal_where_a_muscle_exists() {
     // One muscle but two MUSCLE sensors: the second has no muscle to read.
     let mut image = Image::halt_only();
-    image.push_muscle(&n("a"));
+    image.push_muscle(&n("a"), cyberspine_core::rig::MuscleType::F32);
     image.push_sensor_f(&n("b"), SensorSource::Muscle);
 
     assert!(matches!(
@@ -719,8 +760,8 @@ fn the_plan_resolves_every_sensor_to_its_source() {
     // muscles: [a, b]; sensors_f: readback a, readback b, backend x, dt;
     // sensors_i: backend n, tick. `push_muscle` appends the read-back itself.
     let mut image = Image::halt_only();
-    image.push_muscle(&n("a"));
-    image.push_muscle(&n("b"));
+    image.push_muscle(&n("a"), cyberspine_core::rig::MuscleType::F32);
+    image.push_muscle(&n("b"), cyberspine_core::rig::MuscleType::F32);
     image.push_sensor_f(&n("x"), SensorSource::Backend);
     image.push_sensor_f(&n("dt"), SensorSource::BuiltinDt);
     image.push_sensor_i(&n("n"), SensorSource::Backend);

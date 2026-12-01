@@ -1,6 +1,6 @@
 # cyber-spine rig 清单与指纹
 
-状态：v1
+状态：v2（类型化肌肉、传感器列表）
 依赖：[`isa.md`](isa.md) §13（rig、装配期绑定、指纹）、[`binfmt.md`](binfmt.md) §4（头段字段）、[`asm.md`](asm.md) §3.2（`.rig`）
 
 > **实现状态（2026-11）**：全部落地。`cyberspine-rig`（类型 + 指纹）、`cyberspine-manifest`（JSON 解析）、汇编器按 manifest 生成表并把指纹写进头段、`cyinea --rig`、宿主的 `Backend::fingerprint()` + `Backend::shape()` 与加载期比对（未绑定镜像由 `Runtime<_, Permissive>` 决定）。本文件描述的就是现状。
@@ -25,10 +25,14 @@ manifest 是手写或工具生成的，后端代码是另一处真相。两者�
 
 ```json
 {
-  "rig": { "name": "live2d-standard", "version": 1 },
-  "muscles": ["mouth_open", "brow_l"],
+  "rig": { "name": "live2d-standard", "version": 2 },
+  "muscles": [
+    {"name": "mouth_open", "type": "f32"},
+    {"name": "use_slot", "type": "i32"},
+    {"name": "equip", "type": "string"}
+  ],
   "sensors_f": ["blink_speed"],
-  "sensors_i": ["gaze_lock"]
+  "sensors_i": ["gaze_lock", {"name": "inventory", "len": 8}]
 }
 ```
 
@@ -38,13 +42,15 @@ manifest 是手写或工具生成的，后端代码是另一处真相。两者�
 |---|---|---|
 | `rig.name` | string | 身份名，非空 |
 | `rig.version` | u32 | 语义版本。**肌肉含义改变时必须 +1**，即使名字没变 |
-| `muscles` | [string] | 肌肉名，数组顺序 = 物理下标 |
-| `sensors_f` | [string] | 后端 f32 可观测量，顺序 = 下标 |
-| `sensors_i` | [string] | 后端 i32 可观测量，顺序 = 下标 |
+| `muscles` | [object] | `{"name", "type"}`；`type` ∈ `f32` / `i32` / `string`，数组顺序 = 物理下标 |
+| `sensors_f` | [string \| list] | 后端 f32 可观测量，顺序 = 下标 |
+| `sensors_i` | [string \| list] | 后端 i32 可观测量，顺序 = 下标 |
 
 规则：
 
 - **数组顺序是语义**。换了顺序就是另一份 rig，指纹不同。
+- 列表条目是 `{"name": "inventory", "len": 8}`，就地展开为 `inventory_0..inventory_7`；`len` 必须在 `1..=4096`。展开后的名字进入指纹，分组本身不进入。
+- 肌肉类型是语义：同一个名字从 f32 改成 i32 就是另一份 rig（指纹里的类型字节不同）。
 - 名字必须匹配 `[A-Za-z_][A-Za-z0-9_]*`。
 - 不得使用 `dt` / `tick`（语言内置），也不得使用 `f0`..`f63` / `i0`..`i63` 的形状（寄存器拼写）。
 - 肌肉名与两个 sensor 表**共享一个命名空间**：肌肉的读回 sensor 用肌肉名（`binfmt.md` §6.2），同名即冲突。
@@ -59,10 +65,10 @@ fingerprint = blake3(canonical(rig))[0..32]
 规范化编码（全部小端、字段长度前缀，保证任意两份不同的 rig 不会拼出同一串字节）：
 
 ```
-"cyberspine-rig\0"
+"cyberspine-rig-v2\0"
 le32(len) || name
 le32(version)
-le32(count) || (le32(len) || muscle_name)*
+le32(count) || (le32(len) || muscle_name || type u8)*
 le32(count) || (le32(len) || sensor_f_name)*
 le32(count) || (le32(len) || sensor_i_name)*
 ```

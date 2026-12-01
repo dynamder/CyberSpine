@@ -6,14 +6,14 @@
 //! to match.
 
 use cyberspine_rig::{BoundFingerprint, Name, Rig};
-use cyberspine_runtime::{Backend, BackendError, Shape, Snapshot};
+use cyberspine_runtime::{Backend, BackendError, MuscleCommand, Shape, Snapshot};
 
 pub const RIG_JSON: &str = include_str!("../fixture.rig.json");
 
 pub fn rig() -> Rig {
-    Rig::new("fixture", 1)
-        .muscle(name("m0"))
-        .muscle(name("m1"))
+    Rig::new("fixture", 2)
+        .muscle_f(name("m0"))
+        .muscle_f(name("m1"))
         .sensor_f(name("s0"))
         .sensor_i(name("steps"))
 }
@@ -53,7 +53,8 @@ impl Backend for Fixture {
 
     fn shape(&self) -> Shape {
         Shape {
-            muscles: 2,
+            muscles_f: 2,
+            muscles_i: 0,
             sensors_f: 1,
             sensors_i: 1,
         }
@@ -62,13 +63,13 @@ impl Backend for Fixture {
     fn sample(&mut self, out: &mut Snapshot<'_>) -> Result<(), BackendError> {
         out.f[0] = self.tick as f32;
         out.i[0] = self.tick;
-        out.muscles.copy_from_slice(&self.muscles);
+        out.muscles_f.copy_from_slice(&self.muscles);
         Ok(())
     }
 
-    fn commit(&mut self, commands: &[Option<f32>], _dt: f32) -> Result<(), BackendError> {
+    fn commit(&mut self, commands: &[Option<MuscleCommand>], _dt: f32) -> Result<(), BackendError> {
         for (held, command) in self.commands.iter_mut().zip(commands) {
-            if let Some(command) = command {
+            if let Some(MuscleCommand::F32(command)) = command {
                 *held = *command;
             }
         }

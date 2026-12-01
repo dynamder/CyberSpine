@@ -8,6 +8,7 @@ use std::process::Output;
 use std::time::Duration;
 
 use cyberspine_asm::assembler::{generate_image, generate_image_debug, parse};
+use cyberspine_core::binfmt::MAX_VAR_TEXT_LEN;
 use cyberspine_core::binfmt::load::VerifiedImage;
 use cyberspine_core::rig::Rig;
 use cyberspine_testkit::scratch_dir;
@@ -24,7 +25,7 @@ const ENVIRONMENT: i32 = 5;
 
 const MANIFEST: &str = r#"{
   "rig": { "name": "probe", "version": 1 },
-  "muscles": ["brow_l", "brow_r"],
+  "muscles": [{"name": "brow_l", "type": "f32"}, {"name": "brow_r", "type": "f32"}],
   "sensors_f": ["smile"],
   "sensors_i": ["mode"]
 }"#;
@@ -32,7 +33,7 @@ const MANIFEST: &str = r#"{
 #[cfg(feature = "rpc")]
 const MANIFEST_OTHER: &str = r#"{
   "rig": { "name": "probe", "version": 2 },
-  "muscles": ["brow_l", "brow_r"],
+  "muscles": [{"name": "brow_l", "type": "f32"}, {"name": "brow_r", "type": "f32"}],
   "sensors_f": ["smile"],
   "sensors_i": ["mode"]
 }"#;
@@ -107,7 +108,9 @@ fn scratch(name: &str) -> PathBuf {
 }
 
 fn rig_of(text: &str) -> Rig {
-    cyberspine_manifest::from_json(text).expect("the test manifest is valid")
+    cyberspine_manifest::from_json(text)
+        .expect("the test manifest is valid")
+        .rig
 }
 
 fn image(source: &str, manifest: &str) -> Vec<u8> {
@@ -1446,4 +1449,146 @@ fn a_faulted_run_keeps_its_outcome_when_the_log_cannot_be_flushed() {
     let text = stderr(&output);
     assert!(text.contains("error[exec.fuel-exhausted]"), "{text}");
     assert!(text.contains("rt.decisions"), "{text}");
+}
+
+#[test]
+fn inputs_are_passed_with_var_and_render_in_the_trace() {
+    const TYPED_MANIFEST: &str = r#"{
+      "rig": { "name": "typed", "version": 1 },
+      "muscles": [
+        {"name": "blink", "type": "f32"},
+        {"name": "equip", "type": "string"}
+      ],
+      "sensors_f": [],
+      "sensors_i": []
+    }"#;
+    const TYPED_SOURCE: &str = "\
+.layer 0
+.clock hz = 60
+.fuel 4096
+.max_wait 600.0
+.var_s item input = \"sword\"
+.text
+    SEXCITE equip, item
+    FLUSH
+    HALT
+";
+    const REQUIRED_SOURCE: &str = "\
+.layer 0
+.clock hz = 60
+.fuel 4096
+.max_wait 600.0
+.var_s item input
+.text
+    HALT
+";
+
+    let dir = scratch("vars");
+    let image = write_image(&dir, "typed.csp", TYPED_SOURCE, TYPED_MANIFEST);
+
+    let output = run(vec![
+        OsStr::new("-i"),
+        image.as_os_str(),
+        OsStr::new("--ticks"),
+        OsStr::new("1"),
+        OsStr::new("--unpaced"),
+        OsStr::new("--trace"),
+    ]);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    assert!(stdout(&output).contains("\"sword\""), "{}", stdout(&output));
+
+    let output = run(vec![
+        OsStr::new("-i"),
+        image.as_os_str(),
+        OsStr::new("--var"),
+        OsStr::new("item=bow"),
+        OsStr::new("--ticks"),
+        OsStr::new("1"),
+        OsStr::new("--unpaced"),
+        OsStr::new("--trace"),
+    ]);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    assert!(stdout(&output).contains("\"bow\""), "{}", stdout(&output));
+
+    let required = write_image(&dir, "required.csp", REQUIRED_SOURCE, TYPED_MANIFEST);
+    let output = run(vec![
+        OsStr::new("-i"),
+        required.as_os_str(),
+        OsStr::new("--ticks"),
+        OsStr::new("1"),
+        OsStr::new("--unpaced"),
+    ]);
+    assert_eq!(
+        output.status.code(),
+        Some(REJECTED),
+        "stderr: {}",
+        stderr(&output)
+    );
+    assert!(
+        stderr(&output).contains("item"),
+        "stderr: {}",
+        stderr(&output)
+    );
+
+    let long = format!("item={}", "x".repeat(MAX_VAR_TEXT_LEN + 1));
+    let output = run(vec![
+        OsStr::new("-i"),
+        image.as_os_str(),
+        OsStr::new("--var"),
+        OsStr::new(&long),
+        OsStr::new("--ticks"),
+        OsStr::new("1"),
+        OsStr::new("--unpaced"),
+    ]);
+    assert_eq!(
+        output.status.code(),
+        Some(REJECTED),
+        "stderr: {}",
+        stderr(&output)
+    );
+    assert!(
+        stderr(&output).contains(&MAX_VAR_TEXT_LEN.to_string()),
+        "the cap is named: {}",
+        stderr(&output)
+    );
+}
+
+#[test]
+fn a_string_input_renders_into_the_interrupt_reason() {
+    const MANIFEST: &str = r#"{
+      "rig": { "name": "typed", "version": 1 },
+      "muscles": [
+        {"name": "blink", "type": "f32"}
+      ],
+      "sensors_f": [],
+      "sensors_i": []
+    }"#;
+    const SOURCE: &str = "\
+.layer 0
+.clock hz = 60
+.fuel 4096
+.max_wait 600.0
+.var_s item input = \"sword\"
+.text
+    INTR \"equipped {vs:item}\"
+    HALT
+";
+    let dir = scratch("intr-vs");
+    let image = write_image(&dir, "intr.csp", SOURCE, MANIFEST);
+
+    let output = run(vec![
+        OsStr::new("-i"),
+        image.as_os_str(),
+        OsStr::new("--var"),
+        OsStr::new("item=bow"),
+        OsStr::new("--ticks"),
+        OsStr::new("2"),
+        OsStr::new("--unpaced"),
+    ]);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    assert!(
+        stderr(&output).contains("equipped bow"),
+        "the bound string reaches the rendered reason: {}",
+        stderr(&output)
+    );
 }
