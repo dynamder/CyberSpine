@@ -1,17 +1,13 @@
 //! Host-supplied input values (`cyinevm --var name=value`).
 //!
-//! The values are raw text: the image owns the type, so parsing happens in
-//! [`Image::resolve_inputs`](cyberspine_core::binfmt::input::ImageExt) when the
-//! image is loaded. Keeping the map untyped here is what lets one `--var` serve
-//! several actions with the same input name.
+//! The map itself lives in [`cyberspine_arbiter::Params`]: a ruling binds the
+//! same values per load, and a host and an arbiter that disagreed on the shape
+//! of a binding would disagree on the ruling. This module adds the host-side
+//! pieces — the `--var` spelling and the accounting of which names were used.
 
 use std::collections::HashSet;
 
-/// A name → raw value map.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Params {
-    entries: Vec<(Box<str>, Box<str>)>,
-}
+pub use cyberspine_arbiter::Params;
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ParamsError {
@@ -21,36 +17,19 @@ pub enum ParamsError {
     MissingValue(Box<str>),
 }
 
-impl Params {
-    /// Build a map from `(name, value)` pairs, refusing a repeated name.
-    pub fn new(
-        pairs: impl IntoIterator<Item = (impl Into<Box<str>>, impl Into<Box<str>>)>,
-    ) -> Result<Self, ParamsError> {
-        let mut entries: Vec<(Box<str>, Box<str>)> = Vec::new();
-        for (name, value) in pairs {
-            let name = name.into();
-            if entries.iter().any(|(existing, _)| *existing == name) {
-                return Err(ParamsError::Duplicate(name));
-            }
-            entries.push((name, value.into()));
+/// Parse every `--var` spelling into one map, refusing a repeated name.
+///
+/// A repeated name is a usage error, not a last-one-wins: the operator meant one
+/// of the two values, and guessing which would hide the typo.
+pub fn collect<'a>(specs: impl IntoIterator<Item = &'a str>) -> Result<Params, ParamsError> {
+    let mut params = Params::default();
+    for spec in specs {
+        let (name, value) = parse(spec)?;
+        if params.insert(name.clone(), value).is_some() {
+            return Err(ParamsError::Duplicate(name));
         }
-        Ok(Self { entries })
     }
-
-    pub fn get(&self, name: &str) -> Option<&str> {
-        self.entries
-            .iter()
-            .find(|(existing, _)| &**existing == name)
-            .map(|(_, value)| &**value)
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.entries.is_empty()
-    }
-
-    pub fn names(&self) -> impl Iterator<Item = &str> {
-        self.entries.iter().map(|(name, _)| &**name)
-    }
+    Ok(params)
 }
 
 /// Parse one `--var` argument (`name=value`).

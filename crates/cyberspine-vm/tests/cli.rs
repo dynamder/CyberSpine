@@ -1529,3 +1529,43 @@ fn inputs_are_passed_with_var_and_render_in_the_trace() {
         stderr(&output)
     );
 }
+
+#[test]
+fn a_string_input_renders_into_the_interrupt_reason() {
+    const MANIFEST: &str = r#"{
+      "rig": { "name": "typed", "version": 1 },
+      "muscles": [
+        {"name": "blink", "type": "f32"}
+      ],
+      "sensors_f": [],
+      "sensors_i": []
+    }"#;
+    const SOURCE: &str = "\
+.layer 0
+.clock hz = 60
+.fuel 4096
+.max_wait 600.0
+.var_s item input = \"sword\"
+.text
+    INTR \"equipped {vs:item}\"
+    HALT
+";
+    let dir = scratch("intr-vs");
+    let image = write_image(&dir, "intr.csp", SOURCE, MANIFEST);
+
+    let output = run(vec![
+        OsStr::new("-i"),
+        image.as_os_str(),
+        OsStr::new("--var"),
+        OsStr::new("item=bow"),
+        OsStr::new("--ticks"),
+        OsStr::new("2"),
+        OsStr::new("--unpaced"),
+    ]);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    assert!(
+        stderr(&output).contains("equipped bow"),
+        "the bound string reaches the rendered reason: {}",
+        stderr(&output)
+    );
+}

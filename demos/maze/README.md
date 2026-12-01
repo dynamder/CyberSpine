@@ -11,13 +11,13 @@
 
 默认运行里有一个**没有路标的三岔口**：`(4,11)` 没有颜色，直行 `(5,11)` 是墙，左边是正解，
 右边是死路。颜色规则在那里失效，程序只能先压着 `forward` 撞几 tick 墙，发现 `moves` 不动、
-只有 `bumps` 在涨，然后 `INTR`；仲裁器先让它退后，等几个 tick，再加载一个“左转”或“右转”的
-程序变体。
+只有 `bumps` 在涨，然后 `INTR`；仲裁器先让它退后，等几个 tick，再把同一份程序带着
+`turn = 1`（左）或 `turn = 2`（右）装载一次。
 
 动作程序是 [`maze.csa`](maze.csa) 和 [`reverse.csa`](reverse.csa)，身体是
 [`world/src/backend.rs`](world/src/backend.rs) 里的 `MazeBackend`，两者共享的名字表是
-[`maze.rig.json`](maze.rig.json)。`maze_left.csa` / `maze_right.csa` 不是独立文件：宿主在装配时
-把 `maze.csa` 的 `.var_i turn = 0` 换成 `1` / `2`，得到同一程序的两个方向变体。
+[`maze.rig.json`](maze.rig.json)。方向不是另一份程序：`maze.csa` 声明 `.var_i turn input = 0`，
+仲裁器在 `Load` 里绑 `turn`，装配和装载都只有一份 `maze.csa`。
 
 ## 目录
 
@@ -101,7 +101,7 @@ cargo run -p cyberspine-demo-maze -- --headless
 
 ### 1. no-progress 探测
 
-`maze.csa` 的 `L_stuck` 先检查 `.var_i turn`：普通镜像 `turn = 0`，于是进入探测循环：
+`maze.csa` 的 `L_stuck` 先检查 `.var_i turn`：宿主没绑定时它取默认值 `0`，于是进入探测循环：
 
 ```text
 L_stuck:
@@ -133,15 +133,15 @@ L_stuck:
 
 ### 4. 第 2 轮：左转或右转
 
-第 2 轮是 `Finished(Stop)`，动作是 `Load { action: "maze_left.csa" }`（第一次）或
-`"maze_right.csa"`（如果左转变体又卡住，仲裁器会切到右转）。两个变体都是同一份 `maze.csa`，
-只是 `.var_i turn` 初值是 `1` / `2`：
+第 2 轮是 `Finished(Stop)`，动作是 `Load { action: "maze.csa", params: { turn: "1" } }`（第一次）
+或 `turn: "2"`（如果左转弯又卡住，仲裁器会切到右转）。两次装载的是同一份 `maze.csa`，
+只有绑定不同：
 
 - 新实例从 `(3,11)` 走到 `(4,11)`，再次看到“无标记 + 直行墙”；
 - `turn = 1` 走 `L_turn_left`，转一次并向北进入正解；`turn = 2` 走 `L_turn_right`，向南进入死路；
 - 转完后把 `turn` 置回 0，之后恢复普通颜色规则。
 
-`Stop` 结束原来的提问者，`Load` 出来的变体接管身体。left 是默认地图的正解，所以默认 demo 一轮就成功；
+`Stop` 结束原来的提问者，`Load` 出来的新实例接管身体。left 是默认地图的正解，所以默认 demo 一轮就成功；
 right 是兜底路径，文档保留它作为“仲裁器真的在选方向”的证据。
 
 ### 5. 输出
@@ -193,7 +193,7 @@ cargo run -p cyberspine-demo-maze
 ```
 
 在终端里，每 250 ms 走一步，画面原地刷新；第 3 tick 到达 `(4,11)`，4 tick 撞墙探测后在第 7 tick
-`INTR`；退后、等 3 tick，第 11 tick 起由 `maze_left` 变体接管，向北转，走完剩下的路线。大约 10 秒后
+`INTR`；退后、等 3 tick，第 11 tick 起由绑了 `turn = 1` 的新实例接管，向北转，走完剩下的路线。大约 10 秒后
 小人停在 `@`，最后一行是：
 
 ```text
@@ -209,5 +209,5 @@ goal reached in 40 ticks: 26 moves, 6 turns, 4 bumps
 
 三种打包的最后一行和每一帧都应当相同；`tests/backends.rs` 逐帧比对链接、动态库和 RPC 的输出，
 并比对裁决流，还直接打开动态库确认它的 `build_id` 来自 `cyberspine-demo-maze-dylib`。
-`tests/arbiter.rs` 钉住默认场景恰好一条中断、第一轮 `reverse.csa`、第二轮 `maze_left.csa`、
-最终 odometer `(26,6,4)`。
+`tests/arbiter.rs` 钉住默认场景恰好一条中断、第一轮 `reverse.csa`、第二轮 `maze.csa` 且
+`turn = "1"`、最终 odometer `(26,6,4)`。

@@ -316,6 +316,40 @@ pub enum LogError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cyberspine_arbiter::Params;
+
+    #[test]
+    fn a_load_record_keeps_its_bindings() {
+        let record = Record::new(
+            TicketId::new(1),
+            4,
+            &Ruling {
+                source: "test".into(),
+                note: Box::default(),
+                operations: vec![Operation::load_with(
+                    "use.csa",
+                    Params::from_iter([("item", "sword")]),
+                )],
+                completion: Completion::Finished,
+            },
+        );
+        let json = serde_json::to_string(&record).expect("the record encodes");
+        assert_eq!(
+            json,
+            r#"{"ticket":1,"tick":4,"operations":[{"load":{"action":"use.csa","params":{"item":"sword"}}}],"completion":"finished"}"#
+        );
+        assert_eq!(
+            serde_json::from_str::<Record>(&json).expect("it reads back"),
+            record
+        );
+    }
+
+    #[test]
+    fn a_recording_from_before_load_bindings_still_replays() {
+        let line = r#"{"ticket":1,"tick":4,"operations":[{"load":{"action":"use.csa"}}],"completion":"finished"}"#;
+        let record: Record = serde_json::from_str(line).expect("a v2 recording still replays");
+        assert_eq!(record.operations, vec![Operation::load("use.csa")]);
+    }
 
     fn scratch(name: &str) -> PathBuf {
         let root = std::env::temp_dir().join(format!("csp-log-{}-{name}", std::process::id()));

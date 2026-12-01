@@ -4,8 +4,9 @@ use std::collections::VecDeque;
 
 use cyberspine_arbiter::{
     Arbiter, Batch, Completion, Decision, InstanceId, InterruptEvent, Notice, NoticeSource,
-    Operation, Ruling, TicketId,
+    Operation, Params, Ruling, TicketId,
 };
+use cyberspine_core::binfmt::image::VarFlags;
 use cyberspine_core::binfmt::load::VerifiedImage;
 use cyberspine_core::rig::{Fingerprint, Rig};
 use cyberspine_diag::Code;
@@ -13,7 +14,7 @@ use cyberspine_runtime::{
     ActionError, ActionResolver, ArbiterSlot, DummyBackend, LoadError, Permissive, Report, Runtime,
     RuntimeConfig, Strict,
 };
-use cyberspine_testkit::{action, fmovi, halt, intr, jump, reg, rig, verified, yield_};
+use cyberspine_testkit::{action, fmovi, halt, intr, jump, name, reg, rig, verified, yield_};
 
 #[derive(Clone)]
 enum Step {
@@ -152,9 +153,7 @@ fn stop_in_an_unfinished_round_leaves_the_ticket_live() {
         Step::Unfinished(vec![Operation::Stop {
             instance: InstanceId::new(id.get()),
         }]),
-        Step::Finished(vec![Operation::Load {
-            action: "next.csp".into(),
-        }]),
+        Step::Finished(vec![Operation::load("next.csp")]),
     ])));
 
     let first = runtime.tick().expect("the body cannot fail");
@@ -314,4 +313,65 @@ fn replacing_the_arbiter_drains_the_old_notice_source() {
     let notices = runtime.set_arbiter(second);
     assert_eq!(notices.len(), 1);
     assert_eq!(notices[0].cause.code.as_str(), "test.notice");
+}
+
+#[test]
+fn a_load_binds_its_own_parameters_over_the_host_values() {
+    let rig = rig(1);
+    let mut next = action(vec![yield_(), jump(-2)], &rig);
+    next.push_var_i(&name("slot"), 1, VarFlags::defaulted_input());
+
+    let config = RuntimeConfig {
+        resolver: Some(Box::new(Fixed(verified(next)))),
+        params: Params::from_iter([("slot", "2")]),
+        ..RuntimeConfig::default()
+    };
+    let (mut runtime, asker) = start(&rig, interrupting(&rig), config);
+    runtime.set_arbiter(ArbiterSlot::new(Script::new(vec![Step::Finished(vec![
+        Operation::load_with("next.csp", Params::from_iter([("slot", "9")])),
+    ])])));
+
+    runtime.tick().expect("the body cannot fail");
+    runtime.tick().expect("the body cannot fail");
+
+    let loaded = runtime
+        .loaded()
+        .iter()
+        .find(|loaded| loaded.id != asker)
+        .expect("the ruling loaded the next action");
+    assert_eq!(
+        runtime.instance(loaded.id).expect("still alive").vars_i(),
+        [9],
+        "the load's binding wins over the host's `--var`"
+    );
+}
+
+#[test]
+fn a_load_without_a_binding_still_uses_the_host_values() {
+    let rig = rig(1);
+    let mut next = action(vec![yield_(), jump(-2)], &rig);
+    next.push_var_i(&name("slot"), 1, VarFlags::defaulted_input());
+
+    let config = RuntimeConfig {
+        resolver: Some(Box::new(Fixed(verified(next)))),
+        params: Params::from_iter([("slot", "2")]),
+        ..RuntimeConfig::default()
+    };
+    let (mut runtime, asker) = start(&rig, interrupting(&rig), config);
+    runtime.set_arbiter(ArbiterSlot::new(Script::new(vec![Step::Finished(vec![
+        Operation::load("next.csp"),
+    ])])));
+
+    runtime.tick().expect("the body cannot fail");
+    runtime.tick().expect("the body cannot fail");
+
+    let loaded = runtime
+        .loaded()
+        .iter()
+        .find(|loaded| loaded.id != asker)
+        .expect("the ruling loaded the next action");
+    assert_eq!(
+        runtime.instance(loaded.id).expect("still alive").vars_i(),
+        [2]
+    );
 }

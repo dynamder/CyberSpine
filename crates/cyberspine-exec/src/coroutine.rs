@@ -421,7 +421,8 @@ impl Coroutine {
         let text = self.image.reason(reason as usize);
         let vars_f = self.image.vars_f().len() as u32;
         let vars_i = self.image.vars_i().len() as u32;
-        match StoredTemplate::parse(text, vars_f, vars_i) {
+        let vars_s = self.image.vars_s().len() as u32;
+        match StoredTemplate::parse(text, vars_f, vars_i, vars_s) {
             Ok(template) => template.render(self).into_boxed_str(),
             Err(_) => text.into(),
         }
@@ -683,6 +684,10 @@ impl ReasonView for Coroutine {
 
     fn vi(&self, var: u32) -> Option<i32> {
         self.vars_i.get(var as usize).copied()
+    }
+
+    fn vs(&self, var: u32) -> Option<&str> {
+        self.strings.get(var as usize).map(AsRef::as_ref)
     }
 }
 

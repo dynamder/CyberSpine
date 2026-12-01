@@ -108,14 +108,15 @@ Suspended ──INTR──▶ Parked ──resume_interrupted(reason)──▶ S
 原因操作数是**单行双引号字符串**，与 `.rig` 共用词法（只有 `\\` 与 `\"` 是转义）：
 
 ```asm
-INTR "obstacle: x={f3:.2} speed={f5:.2} state={vi:state} {{v2}}"
+INTR "obstacle: x={f3:.2} speed={f5:.2} state={vi:state} item={vs:item} {{v2}}"
 ```
 
 | 占位符 | 含义 |
 |---|---|
 | `{fN}` / `{iN}` | 寄存器，`N` 在 0..=63 |
-| `{vf:name}` / `{vi:name}` | 实例变量；装配期校验已声明并改写为下标 |
-| `{fN:.K}` / `{vf:name:.K}` | 浮点精度，`K` 在 0..=9 |
+| `{vf:name}` / `{vi:name}` | 数值实例变量；装配期校验已声明并改写为下标 |
+| `{vs:name}` | 字符串变量；名字在装配期改写为 `vars_s` 的下标 |
+| `{fN:.K}` / `{vf:name:.K}` | 浮点精度，`K` 在 0..=9；字符串不适用 |
 | `{{` / `}}` | 字面大括号 |
 
 只**取值**，不求值、不做算术。需要计算时，程序先把结果写进寄存器或变量。
@@ -136,7 +137,8 @@ INTR "obstacle: x={f3:.2} speed={f5:.2} state={vi:state} {{v2}}"
 
 - **在宿主**，于 `Runtime` 观察到 `Step::Parked { reason, pc }` 的瞬间完成。此时实例已冻结，所以取到的
   就是中断点的值。
-- f32 用最短往返 `Display`，`.K` 用定点；i32 十进制；越界变量渲染为 `<missing>`，绝不 panic。
+- f32 用最短往返 `Display`，`.K` 用定点；i32 十进制；字符串按原样插入（可以是 `--var` 或
+  `Load` 绑定的值）；越界变量渲染为 `<missing>`，绝不 panic。
 - 事件同时携带：
   - `format`：模板原文，**稳定的判类 key**（程序化 handler 用它匹配）；
   - `reason`：渲染结果，给人 / LLM 读。
@@ -201,7 +203,7 @@ pub(crate) fn resume_parked(&mut self, instance: InstanceId, reason: u32)
 
 // Arbitration：只产出效果
 enum Effect {
-    Load { ticket, action },
+    Load { ticket, action, params },
     Stop { ticket, instance },
     Silence { ticket, instance },
     Restore { ticket, instance },
@@ -260,7 +262,7 @@ pub struct InterruptEvent {
 }
 
 pub enum Operation {
-    Load { action: Box<str> },
+    Load { action: Box<str>, params: Params },
     Stop { instance: InstanceId },
     Silence { instance: InstanceId },
     Restore { instance: InstanceId },
@@ -287,6 +289,12 @@ pub trait Arbiter {
     fn take(&mut self, now: u64) -> Batch;        // 无裁决时返回空；now 是宿主时钟
 }
 ```
+
+`Params` 是 `name → 原始文本` 的映射，宿主的 `--var` 填的是同一个类型（`cyberspine_arbiter::Params`，
+按键排序，所以同一组绑定总编码成同一串字节——裁决日志是重放输入）。`Load` 的绑定只对这一份
+装载生效，并覆盖同名的宿主值：仲裁器可以把"用哪个槽位"作为一次装载的参数交出去，而不是为每个
+槽位准备一份镜像，宿主也不必预先知道名字。值仍由镜像按声明类型解析；镜像没声明的名字被忽略，
+必需输入缺失或文本不合法则整次装载失败（`Report::Action`，`completion` 照常执行）。
 
 通知不属于 `Arbiter`：[`NoticeSource`] 是独立 trait（`take_notices`），宿主在运行结束后
 通过安装时的第二个句柄取走——回放与录制不一致就是它的第一个用户。裁决是每个仲裁器都要
@@ -338,11 +346,11 @@ pub trait Arbiter {
 
 一次交换是一帧 `Tick { seq, now, events }` 换一帧 `Rulings { decisions, failure }`（`failure` 是
 `{ code, message, help }`）；握手是
-`Hello` / `Welcome { version, build_id }`；`version` 当前是 2，payload 用 `ticket` / `operations` / `completion`。`seq` 让 ABI 难逃的"缓冲不够、重发一次"变成幂等：
+`Hello` / `Welcome { version, build_id }`；`version` 当前是 3（3 给 `Operation::Load` 加了 `params`），payload 用 `ticket` / `operations` / `completion`。`seq` 让 ABI 难逃的"缓冲不够、重发一次"变成幂等：
 服务端缓存上一轮的回复，重发同一个 `seq` 不再投递事件。**去重游标属于连接**——宿主的 `seq`
 每连一次从 0 开始，服务端为每个连接维护自己的游标，所以重连后的第一个 `seq` 是请求，不是
-上一轮的重发。`source` / `note` / 动作引用各有 `MAX_TEXT_LEN`（4 KiB）上限，超限的一律按
-协议错误拒绝。
+上一轮的重发。`source` / `note` / 动作引用、以及 `Load` 的每个参数名和值各有 `MAX_TEXT_LEN`（4 KiB）上限，
+超限的一律按协议错误拒绝。
 
 RPC 服务端每个连接一个任务：静默的连接不占住服务，宿主重连随时进得来；60 s 没有整帧的
 连接被回收，`accept` 失败只记一行日志后继续监听。
@@ -360,7 +368,7 @@ RPC 服务端每个连接一个任务：静默的连接不占住服务，宿主�
 
 ## 8. 动作空间与 `Switch`（S2+，已实现）
 
-- `Switch` 不是第三种裁决：它是 `operations: [Load { action }, Stop { instance }]` +
+- `Switch` 不是第三种裁决：它是 `operations: [Load { action, params }, Stop { instance }]` +
   `completion: Finished`。"先 load 后 stop"由"`operations` 在 `completion` 之前执行"保证，不靠约定。
 - `Operation` 是原子集：每个操作只动一个对象，失败可跳过，宿主可重放，且都不决定票据的生死。
 - `Stop` 可以指向被裁决实例，也可以指向任何别的实例；被裁决实例的 `Resume` 由同一轮是否
@@ -382,9 +390,9 @@ pub trait ActionResolver {
 
 - CLI 的实现是"目录 + 文件名"：名字必须是单个路径分量（拒绝 `/`、`\`、`..`），再交给
   `read_image`。这是卫生规则，不是安全边界——仲裁器与 body 同级可信。
-- `Load` 由 VM 执行：解析 → 读文件 + loader → `Runtime::load`。装载失败时跳过该操作，
-  `completion` 照常执行。`Arbitration::poll` 产出 `Effect::Load`，`Runtime::tick` 的 `apply` 是唯一
-  执行点，`cyinevm` 和 maze 示例共用它。
+- `Load` 由 VM 执行：解析 → 读文件 + loader → `Runtime::load_with`，装载的绑定覆盖宿主的
+  `--var`。装载失败时跳过该操作，`completion` 照常执行。`Arbitration::poll` 产出 `Effect::Load`，
+  `Runtime::tick` 的 `apply` 是唯一执行点，`cyinevm` 和 maze 示例共用它。
 - 不通过 MessagePack 传镜像字节：动作集合在任一瞬时是确定的，用引用 + 宿主解析即可。
 
 ---
@@ -483,6 +491,7 @@ cyinevm -i interrupt.csp --replay run.jsonl --trace
 | `InterruptEvent` 携带票据 | 改为 `TicketId` + 只读字段；票据留在宿主，仲裁器不可能持有或伪造 |
 | `InterruptEvent` 不带提问者引用 | `Silence` / `Restore` 只能按 action 名猜；补 `instance: InstanceId`，`Stop` 仍隐式 |
 | `Operation::Switch` 当第三种裁决 | `Switch` 是 `Load` + `Stop`；原子集与完成性拆成两个正交维度 |
+| 方向写进镜像的 `.var_i` 初值 | 方向是 `Load` 的 `params`：一份镜像、按装载参数分叉，宿主不必预先知道名字 |
 | 每个 dylib 调用只执行一次 | ABI 在缓冲不够时会重发同一请求；加 `seq` 缓存，让重发幂等 |
 | 重放只记终局裁决 | 一轮 `Unfinished` 也可能带 `operations`；按轮记录、按 tick 释放 |
 
@@ -498,16 +507,16 @@ cyinevm -i interrupt.csp --replay run.jsonl --trace
 
 - 默认迷宫在 `(4,11)` 去掉红标、把 `(5,11)` 封成墙；北边是正解，南边是死路。颜色规则在
   `(4,11)` 失效，`maze.csa` 只能先直行撞墙。
-- `maze.csa` 的 `L_stuck`：`.var_i turn = 0` 时进入探测循环，连续 4 个 tick 按 `forward`
+- `maze.csa` 的 `L_stuck`：`.var_i turn input = 0` 且宿主没有绑定时进入探测循环，连续 4 个 tick 按 `forward`
   （`moves` 不动、`bumps` 涨到 4），然后
   `INTR "no progress: x=… y=… heading=… bumps=…"`。
 - `Junction` 第 1 轮：`Unfinished`，`operations: [Silence(event.instance), Load("reverse.csa")]`，
   note “the unsigned junction: backing off”。`reverse.csa` 是一拍 `backward`，把身体从
   `(4,11)` 退到 `(3,11)`；提问者仍挂起。
 - 第 2 轮（`now > interrupt_tick + 3`）：`Finished + Operation::Stop`，
-  `operations: [Load("maze_left.csa")]`，note “turning left”。如果左转变体又卡住，仲裁器下一次
-  会切到 `maze_right.csa`。
-- 两个方向变体是同一份 `maze.csa`，只把 `.var_i turn = 0` 换成 `1` / `2`；`L_turn_left` /
+  `operations: [Load { action: "maze.csa", params: { turn: "1" } }, Stop]`，note “turning left”。
+  如果左转弯又卡住，仲裁器下一次会绑 `turn = "2"` 走右边。
+- 两个方向加载的是同一份 `maze.csa`，只有装载参数 `turn` 是 `1` / `2`：`L_turn_left` /
   `L_turn_right` 转一次、把 `turn` 置回 0，然后回到普通颜色规则。默认地图 left 是正解，
   right 是兜底路径。
 
@@ -519,10 +528,10 @@ tick 7   probe: forward x4, moves unchanged, bumps=4 -> INTR
          VM: poll -> 1 ticket; arbiter.take(now=8)
          arbiter: Unfinished + Silence + Load("reverse.csa")
 tick 8   reverse: backward one tick -> (3,11); HALT
-tick 11  host: take(now=11) -> Finished + Operation::Stop + Load("maze_left.csa")
-         maze_left: (3,11) -> (4,11) at the end of the tick
-tick 12  maze_left: at (4,11), wall ahead, turn=1 -> turn left
-tick 13  maze_left: north into the colour path; ... goal
+tick 11  host: take(now=11) -> Finished + Operation::Stop + Load("maze.csa", turn=1)
+         maze.csa: (3,11) -> (4,11) at the end of the tick
+tick 12  maze.csa: at (4,11), wall ahead, turn=1 -> turn left
+tick 13  maze.csa: north into the colour path; ... goal
 ```
 
 `reverse` 先把身体退开一格，第 2 轮的新实例再从 `(3,11)` 重新进入 `(4,11)`，所以“退后”和
@@ -561,16 +570,16 @@ maze 没有自己的装载/仲裁循环：它和 `cyinevm` 共用 [`crates/cyber
    park 且同一轮没有 `Stop(interrupted)`，追加 `Effect::Resume`；
 4. `Runtime::apply` 应用效果；`Fallback` 给 `abandoned` / `failure` 兜底。
 
-maze 只多做了两件事：用内存里的 `ActionResolver` 把 `"reverse.csa"` / `"maze_left.csa"` /
-`"maze_right.csa"` 解析成现场汇编的 `VerifiedImage`，以及把 `Report` 画到屏幕上。`cyinevm`
-用目录解析动作、把 `Report` 打到 stderr，其余完全一样。
+maze 只多做了两件事：用内存里的 `ActionResolver` 把 `"reverse.csa"` / `"maze.csa"` 解析成
+现场汇编的 `VerifiedImage`，以及把 `Report` 画到屏幕上。`cyinevm` 用目录解析动作、把 `Report`
+打到 stderr，其余完全一样。
 
 ### 14.5 文件
 
 | 内容 | 位置 |
 |---|---|
 | 无路标地图 | [`demos/maze/world/src/grid.rs`](../demos/maze/world/src/grid.rs) |
-| no-progress 探测、方向变体 | [`demos/maze/maze.csa`](../demos/maze/maze.csa) |
+| no-progress 探测、`turn` 输入 | [`demos/maze/maze.csa`](../demos/maze/maze.csa) |
 | 退后动作 | [`demos/maze/reverse.csa`](../demos/maze/reverse.csa) |
 | 两轮仲裁器 | [`demos/maze/src/arbiter.rs`](../demos/maze/src/arbiter.rs) |
 | 内存动作解析 | [`demos/maze/src/actions.rs`](../demos/maze/src/actions.rs) |

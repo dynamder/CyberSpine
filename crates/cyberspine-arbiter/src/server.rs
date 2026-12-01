@@ -140,7 +140,9 @@ fn first_overlong(decisions: &[Decision]) -> Option<String> {
         let a_text_is_long = over(&ruling.source)
             || over(&ruling.note)
             || ruling.operations.iter().any(|operation| match operation {
-                Operation::Load { action } => over(action),
+                Operation::Load { action, params } => {
+                    over(action) || params.iter().any(|(name, value)| over(name) || over(value))
+                }
                 _ => false,
             });
         if a_text_is_long {

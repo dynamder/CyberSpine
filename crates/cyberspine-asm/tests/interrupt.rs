@@ -27,8 +27,8 @@ fn generate(text: &str) -> Result<Image, ImageGenError> {
 #[test]
 fn a_reason_is_canonicalized_and_loaded() {
     let image = generate(&source(
-        ".var_f phase = 0.0\n.var_i state = 1",
-        "    INTR \"x={f1:.2} p={vf:phase} s={vi:state} {{lit}}\"\n    HALT\n",
+        ".var_f phase = 0.0\n.var_i state = 1\n.var_s item = \"sword\"",
+        "    INTR \"x={f1:.2} p={vf:phase} s={vi:state} i={vs:item} {{lit}}\"\n    HALT\n",
     ))
     .expect("the template is valid");
 
@@ -36,7 +36,7 @@ fn a_reason_is_canonicalized_and_loaded() {
     assert_eq!(image.code()[0].imm_index(), 0, "the first reason row");
     assert_eq!(
         image.reason(0),
-        "x={f1:.2} p={vf:0} s={vi:0} {{lit}}",
+        "x={f1:.2} p={vf:0} s={vi:0} i={vs:0} {{lit}}",
         "names become indices and literal braces stay escaped"
     );
 
@@ -72,6 +72,23 @@ fn an_unknown_variable_is_a_generation_error() {
         }
         other => panic!("the template error was not reported: {other:?}"),
     }
+}
+
+#[test]
+fn an_undeclared_string_variable_is_a_generation_error() {
+    let error = generate(&source("", "    INTR \"use {vs:item}\"\n    HALT\n"))
+        .expect_err("item is not declared");
+
+    assert!(
+        matches!(
+            error,
+            ImageGenError::InvalidReason {
+                source: TemplateError::UnknownVar { .. },
+                ..
+            }
+        ),
+        "a string name resolves against its own table: {error:?}"
+    );
 }
 
 #[test]

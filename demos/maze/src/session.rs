@@ -79,7 +79,7 @@ impl Session {
         Self::handover_external(spec)
     }
 
-    /// Load `maze.csa` and the three action images the arbiter may switch to.
+    /// Load `maze.csa` and the back-off the arbiter may switch to.
     pub fn handover() -> Result<Self, Error> {
         Self::handover_with(Body::linked())
     }
@@ -112,13 +112,10 @@ impl Session {
     fn handover_with(body: Body) -> Result<Self, Error> {
         let rig = cyberspine_manifest::from_json(MANIFEST)?.rig;
         let maze = VerifiedImage::verify(assemble(SOURCE, &rig)?)?;
-        let left = VerifiedImage::verify(assemble(&SOURCE.replace("turn = 0", "turn = 1"), &rig)?)?;
-        let right =
-            VerifiedImage::verify(assemble(&SOURCE.replace("turn = 0", "turn = 2"), &rig)?)?;
         let reverse = VerifiedImage::verify(assemble(REVERSE_SOURCE, &rig)?)?;
 
         let config = RuntimeConfig {
-            resolver: Some(Box::new(ActionSet::new(reverse, left, right))),
+            resolver: Some(Box::new(ActionSet::new(maze.clone(), reverse))),
             ..RuntimeConfig::default()
         };
         let (mut runtime, _) =

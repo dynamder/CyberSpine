@@ -29,6 +29,7 @@ pub use cyberspine_id::{InstanceId, TicketId};
 use serde::{Deserialize, Serialize};
 
 pub mod abi;
+pub mod params;
 pub mod remote;
 pub mod server;
 pub mod spec;
@@ -43,6 +44,7 @@ pub mod export;
 #[cfg(feature = "rpc")]
 pub mod rpc;
 
+pub use params::Params;
 pub use remote::{RemoteArbiter, Transport};
 pub use server::{Connection, Server};
 pub use spec::{ArbiterSpec, SpecError};
@@ -94,7 +96,16 @@ pub struct InterruptEvent {
 #[serde(rename_all = "snake_case")]
 pub enum Operation {
     /// Resolve an action reference and load it as a new instance.
-    Load { action: Box<str> },
+    ///
+    /// `params` bind the image's declared inputs, overriding the host's own
+    /// values for this instance only: an arbiter that found the item in the
+    /// inventory loads the "use" action with the slot it found instead of asking
+    /// for an action per slot (`docs/interrupt.md` §7.2).
+    Load {
+        action: Box<str>,
+        #[serde(default, skip_serializing_if = "Params::is_empty")]
+        params: Params,
+    },
     /// Remove an instance. Its commands stop merging, and the body holds the
     /// last published vector (`docs/isa.md` §G10).
     Stop { instance: InstanceId },
@@ -103,6 +114,24 @@ pub enum Operation {
     Silence { instance: InstanceId },
     /// Undo [`Operation::Silence`].
     Restore { instance: InstanceId },
+}
+
+impl Operation {
+    /// Load `action` with no bindings of its own.
+    pub fn load(action: impl Into<Box<str>>) -> Self {
+        Self::Load {
+            action: action.into(),
+            params: Params::default(),
+        }
+    }
+
+    /// Load `action` with `params` bound to its inputs.
+    pub fn load_with(action: impl Into<Box<str>>, params: Params) -> Self {
+        Self::Load {
+            action: action.into(),
+            params,
+        }
+    }
 }
 
 /// Whether a ruling is the last one for its ticket.

@@ -463,6 +463,7 @@ impl ReasonTable {
                 .resolve_vars(
                     |name| symbols.vars_f.get(name).copied(),
                     |name| symbols.vars_i.get(name).copied(),
+                    |name| symbols.vars_s.get(name).copied(),
                 )
                 .map_err(|source| ImageGenError::InvalidReason { location, source })?
                 .canonical();

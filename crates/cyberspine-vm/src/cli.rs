@@ -151,15 +151,7 @@ impl Args {
 
 /// Parse every `--var name=value` into one map, refusing a repeated name.
 fn params(var: &[String]) -> Result<Params, clap::Error> {
-    let mut pairs = Vec::with_capacity(var.len());
-    for spec in var {
-        pairs.push(
-            cyberspine_runtime::parse_param(spec).map_err(|error| {
-                Args::command().error(ErrorKind::InvalidValue, error.to_string())
-            })?,
-        );
-    }
-    Params::new(pairs)
+    cyberspine_runtime::collect_params(var.iter().map(String::as_str))
         .map_err(|error| Args::command().error(ErrorKind::InvalidValue, error.to_string()))
 }
 

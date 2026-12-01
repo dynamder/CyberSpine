@@ -990,8 +990,13 @@ fn check_metadata(image: &Image) -> Result<Plan, LoadError> {
                 max: MAX_REASON_LEN,
             });
         }
-        StoredTemplate::parse(text, image.vars_f.len() as u32, image.vars_i.len() as u32)
-            .map_err(|source| LoadError::InvalidReason { index, source })?;
+        StoredTemplate::parse(
+            text,
+            image.vars_f.len() as u32,
+            image.vars_i.len() as u32,
+            image.vars_s.len() as u32,
+        )
+        .map_err(|source| LoadError::InvalidReason { index, source })?;
     }
 
     Ok(plan)

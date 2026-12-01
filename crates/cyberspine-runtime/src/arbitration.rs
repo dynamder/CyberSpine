@@ -9,7 +9,7 @@ use std::collections::HashMap;
 
 use cyberspine_arbiter::{
     Arbiter, ArbiterError, Batch, Completion, Decision, InstanceId, InstanceView, InterruptEvent,
-    Operation, Ruling, TicketId,
+    Operation, Params, Ruling, TicketId,
 };
 
 use crate::id::IdSource;
@@ -48,6 +48,7 @@ pub(crate) enum Effect {
     Load {
         ticket: TicketId,
         action: Box<str>,
+        params: Params,
     },
     Stop {
         ticket: TicketId,
@@ -406,7 +407,11 @@ fn translate(
     scheduler: &Scheduler,
 ) -> Result<Effect, Box<str>> {
     match operation {
-        Operation::Load { action } => Ok(Effect::Load { ticket, action }),
+        Operation::Load { action, params } => Ok(Effect::Load {
+            ticket,
+            action,
+            params,
+        }),
         Operation::Stop { instance } => id_of(instance, scheduler)
             .map(|instance| Effect::Stop { ticket, instance })
             .ok_or_else(|| format!("unknown instance {instance}").into_boxed_str()),

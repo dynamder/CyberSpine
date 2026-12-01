@@ -1,5 +1,5 @@
 //! The default demo: an unsigned junction, a no-progress interrupt, a back-off,
-//! then a left/right image chosen by the arbiter.
+//! then the maze again with the turn the arbiter chose as a load parameter.
 
 use cyberspine_arbiter::{Completion, Operation};
 use cyberspine_demo_maze::{MAX_TICKS, Session};
@@ -48,7 +48,7 @@ fn the_default_demo_backs_off_then_turns_at_the_unsigned_junction() {
     assert!(
         matches!(
             rounds[0].0.as_slice(),
-            [Operation::Silence { .. }, Operation::Load { action }] if action.as_ref() == "reverse.csa"
+            [Operation::Silence { .. }, Operation::Load { action, .. }] if action.as_ref() == "reverse.csa"
         ),
         "{:?}",
         rounds[0].0
@@ -69,9 +69,15 @@ fn the_default_demo_backs_off_then_turns_at_the_unsigned_junction() {
         .collect();
     assert_eq!(finished.len(), 1, "{reports:#?}");
     assert_eq!(finished[0].1, Completion::Finished);
-    assert!(finished[0].0.iter().any(
-        |action| matches!(action, Operation::Load { action } if action.as_ref() == "maze_left.csa")
-    ));
+    assert!(
+        finished[0].0.iter().any(|operation| matches!(
+            operation,
+            Operation::Load { action, params }
+                if action.as_ref() == "maze.csa" && params.get("turn") == Some("1")
+        )),
+        "{:?}",
+        finished[0].0
+    );
     assert!(
         finished[0].2.contains("turning left"),
         "{:?}",

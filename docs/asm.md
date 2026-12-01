@@ -160,7 +160,7 @@ FLUSH                            # 无操作数；published ← pending，清 pe
 ### 4.4 `INTR` 的 reason
 
 ```asm
-INTR "obstacle: x={f3:.2} speed={f5:.2} state={vi:state}"
+INTR "obstacle: x={f3:.2} speed={f5:.2} state={vi:state} item={vs:item}"
 ```
 
 - 操作数是**单行双引号字符串**，与 `.rig` 共用词法；`\\` / `\"` 两个转义，`#` 在引号内是内容，未闭合是硬错误。
@@ -169,8 +169,9 @@ INTR "obstacle: x={f3:.2} speed={f5:.2} state={vi:state}"
 | 占位符 | 含义 |
 |---|---|
 | `{fN}` / `{iN}` | 寄存器（`N` 在 0..=63） |
-| `{vf:name}` / `{vi:name}` | 实例变量；装配期校验已声明并改写为下标 |
-| `{fN:.K}` / `{vf:name:.K}` | 浮点精度，`K` 在 0..=9 |
+| `{vf:name}` / `{vi:name}` | 数值实例变量；装配期校验已声明并改写为下标 |
+| `{vs:name}` | 字符串变量（`.var_s`）；装配期同样校验并改写为下标 |
+| `{fN:.K}` / `{vf:name:.K}` | 浮点精度，`K` 在 0..=9；字符串不接受精度 |
 | `{{` / `}}` | 字面大括号 |
 
 - 装配期把变量名改写为下标，因此镜像里存的是 `{vf:3}` 这种**存储形式**；相同规范形式只存一份，`INTR` 的 `imm` 是它在 `reasons` 表里的下标。

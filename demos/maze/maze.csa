@@ -16,9 +16,8 @@
 #   goal       -> stop
 #
 # At the unsigned junction straight is a wall. The runner keeps pressing forward
-# for a few ticks (the body only bumps), then asks the host. A `maze_left` or
-# `maze_right` image is the same program with `turn` pre-set; the host loads it
-# to decide the direction.
+# for a few ticks (the body only bumps), then asks the host. The host answers by
+# loading this same image again with `turn` bound to 1 or 2.
 
 .rig      "maze.rig.json" # the body this action is assembled for
 .layer    0
@@ -26,8 +25,9 @@
 .fuel     4096
 .max_wait 600.0
 
-# 0: ask, 1: turn left, 2: turn right
-.var_i    turn = 0
+# 0: ask, 1: turn left, 2: turn right. The image only defaults it; the load that
+# answers the interrupt binds it to 1 or 2.
+.var_i    turn input = 0
 # ticks spent pressing into the wall
 .var_i    probe = 0
 
@@ -81,8 +81,8 @@ L_forward:
     FLUSH
     JMP     step
 
-# No marker and straight is a wall. A loaded left/right image turns once and
-# consumes the choice; the plain image probes the wall for a few ticks and
+# No marker and straight is a wall. A load that bound `turn` turns once and
+# consumes the choice; the unbound image probes the wall for a few ticks and
 # asks the host. The probe is the no-progress detection: `moves` does not
 # change, only `bumps` grows.
 L_stuck:

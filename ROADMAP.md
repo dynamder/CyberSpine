@@ -9,7 +9,7 @@
 | 语言与格式 | 指令表、`.csp` 镜像、装配期名字绑定、rig 指纹 | [`isa.md`](docs/isa.md) [`binfmt.md`](docs/binfmt.md) [`asm.md`](docs/asm.md) |
 | 执行 | 定长 tick、sensor 快照、命令合并、fuel、`WAIT`/`YIELD`/`FLUSH` | [`exec.md`](docs/exec.md) |
 | 宿主 | 多实例、tick 循环、trace、fault、动作目录 | [`vm.md`](docs/vm.md) |
-| 中断 | `INTR`、原因模板、票据、多轮裁决、`Load`/`Silence`/`Restore` | [`interrupt.md`](docs/interrupt.md) |
+| 中断 | `INTR`、原因模板（含 `{vs:name}` 字符串插值）、票据、多轮裁决、`Load`（可带输入参数）/`Silence`/`Restore` | [`interrupt.md`](docs/interrupt.md) |
 | 边界 | body 与仲裁器各三种打包；`--decisions` / `--replay` | [`backend.md`](docs/backend.md) |
 | 工程 | 三平台 CI、MSRV 1.89、`thumbv7em` no_std、QEMU 固件；nightly 跑 4096 例属性、变异测试、fuzz 语料回放 | `.github/workflows/ci.yml`、`nightly.yml` |
 
@@ -142,4 +142,5 @@ R1.3 改动 arbiter 线格式：升 `ABI_VERSION`，或引入 v2 帧。
 - 2026-11-24：body 的 `Failure` 消息按帧上限截断；RPC 服务对每个请求做 `catch_unwind`，把 body panic 变成 `PANIC` Failure，连接与后续请求继续。
 - 2026-11-24：PR CI 覆盖 firmware 与 fuzz workspace 的 fmt/clippy/编译；xtask 的构建/检查调用带 `--locked`（`fmt` 除外）；maze 二进制补上 `finish` 的 0/1 与 `dylib:self` 测试；`assemble_unwind` 记录到 panic 时在退出返回非零。
 - 2026-11-30：v0.1 收口：R0.4 由 `tests/mnemonics.rs` 钉住助记符前缀规则；#23 的三处扩展陷阱改成编译期/构造期拒绝；#25 收尾（`Unload` 自指被宿主拒绝，`cyinea --json` 帮助文案改为 stderr，快照随之更新）；#26 的 bump 分配器按绝对地址对齐并用 CAS 推进，`FSIN` 改为精确位断言，固件增加 `allocator` 检查。
+- 2026-12-01：裁决可带装载参数：`Operation::Load` 增加 `params`，按名绑定动作输入并覆盖宿主 `--var`，只对该实例生效；CSPA 协议升 v3，裁决日志的 `load` 记下完整绑定（旧录制仍可读）；`INTR` 原因模板新增 `{vs:name}`，字符串变量按原样插值；maze demo 改为一份 `maze.csa` + `turn` 装载参数，删掉两个方向镜像。
 - 2026-12-01：格式 v2 与类型化肌肉：`muscles` 改为 `{name, type}`（f32/i32/string），新增 `IEXCITE`/`SEXCITE`（`imm = muscle:16 | var_s:16`）、`vars_s` 表与 `input` 参数、变量/传感器列表；`.group` 删除（批量写入改由显式循环表达）；wire 协议升 v2，命令向量变成 f32/i32/string 三条按类型 rank 排列的数组；`--var name=value` 注入输入，trace 增加 i32/string 列；格式 major 升 2、ISA 版本升 2。`.snap` 与手工黄金镜像按新布局重生成，maze 的端到端输出未变。
