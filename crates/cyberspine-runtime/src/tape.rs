@@ -9,8 +9,8 @@ use std::fs::File;
 use std::io::{BufReader, BufWriter};
 use std::path::{Path, PathBuf};
 
-use cyberspine_arbiter::{Sensors, Vocabulary};
-use cyberspine_core::rig::{BoundFingerprint, Fingerprint, Name, Rig};
+use cyberspine_arbiter::Sensors;
+use cyberspine_core::rig::{BoundFingerprint, Fingerprint, MuscleType, Rig};
 use cyberspine_diag::Code;
 use serde::{Deserialize, Serialize};
 
@@ -106,7 +106,7 @@ impl Tape {
             .map_err(|source| TapeError::format(&self.path, source.to_string()))
     }
 
-    /// Read a tape and check that its readings fit its vocabulary.
+    /// Read a tape and check that its readings fit the image's rig.
     pub fn open(path: &Path) -> Result<Self, TapeError> {
         let file = File::open(path).map_err(|source| TapeError::io(path, source))?;
         let mut tape: Self = serde_json::from_reader(BufReader::new(file))
@@ -124,22 +124,23 @@ impl Tape {
         Ok(tape)
     }
 
-    /// Check that every reading has the shape of the vocabulary the image
-    /// declares. The tape does not carry that vocabulary: the image does, and
-    /// the same fingerprint means the same backend, so the names are the same.
-    pub fn check(&self, vocabulary: &Vocabulary) -> Result<(), TapeError> {
+    /// Check that every reading has the shape of the rig the image carries.
+    /// The tape does not carry the declaration itself: the image does, and the
+    /// same fingerprint means the same body, so the names are the same.
+    pub fn check(&self, rig: &Rig) -> Result<(), TapeError> {
+        let count = |ty: MuscleType| rig.muscles.iter().filter(|muscle| muscle.ty == ty).count();
         let fits = |sensors: &Sensors| {
-            sensors.f.len() == vocabulary.sensors_f.len()
-                && sensors.i.len() == vocabulary.sensors_i.len()
-                && sensors.muscles_f.len() == vocabulary.muscles_f.len()
-                && sensors.muscles_i.len() == vocabulary.muscles_i.len()
+            sensors.f.len() == rig.sensors_f.len()
+                && sensors.i.len() == rig.sensors_i.len()
+                && sensors.muscles_f.len() == count(MuscleType::F32)
+                && sensors.muscles_i.len() == count(MuscleType::I32)
         };
         if self.sensors.iter().all(fits) {
             return Ok(());
         }
         Err(TapeError::format(
             &self.path,
-            "a reading does not match the image's vocabulary",
+            "a reading does not match the image's rig",
         ))
     }
 
@@ -176,37 +177,20 @@ pub struct ReplayBody {
 }
 
 impl ReplayBody {
-    pub fn new(vocabulary: &Vocabulary, sensors: Vec<Sensors>) -> Self {
+    /// Wrap the body the host built from the image the tape is replayed against.
+    pub fn new(body: DummyBackend, sensors: Vec<Sensors>) -> Self {
         Self {
-            body: DummyBackend::new(placeholder(vocabulary)),
+            body,
             sensors: sensors.into_iter(),
         }
     }
 }
 
-/// A rig with the vocabulary's shape. The recorded names are not needed: the
-/// replay runs under `ShapeOnly`, which ignores the identity a `Rig` would mint.
-fn placeholder(vocabulary: &Vocabulary) -> Rig {
-    let name = |prefix: &str, index: usize| {
-        Name::new(&format!("{prefix}{index}")).expect("a generated name is an identifier")
-    };
-    let mut rig = Rig::new("replay", 0);
-    for index in 0..vocabulary.muscles_f.len() {
-        rig = rig.muscle_f(name("m", index));
-    }
-    for index in 0..vocabulary.muscles_i.len() {
-        rig = rig.muscle_i(name("n", index));
-    }
-    for index in 0..vocabulary.sensors_f.len() {
-        rig = rig.sensor_f(name("sf", index));
-    }
-    for index in 0..vocabulary.sensors_i.len() {
-        rig = rig.sensor_i(name("si", index));
-    }
-    rig
-}
-
 impl Backend for ReplayBody {
+    fn rig(&self) -> &Rig {
+        self.body.rig()
+    }
+
     fn fingerprint(&self) -> BoundFingerprint {
         self.body.fingerprint()
     }

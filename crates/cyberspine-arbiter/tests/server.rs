@@ -6,20 +6,21 @@
 
 use cyberspine_arbiter::wire::{self, Hello, Kind, Tick};
 use cyberspine_arbiter::{
-    Arbiter, Batch, Connection, Decision, InstanceId, InterruptEvent, Ruling, Sensors, Server,
-    TicketId, Vocabulary,
+    Arbiter, Batch, Connection, Decision, InstanceId, InterruptEvent, Rig, Ruling, Sensors, Server,
+    TicketId,
 };
+use cyberspine_manifest::to_json;
 
 /// Counts what it was asked to deliver and answers one `Finished` per event.
 #[derive(Default)]
 struct Counter {
     delivered: Vec<TicketId>,
-    opened: Option<Vocabulary>,
+    opened: Option<Rig>,
 }
 
 impl Arbiter for Counter {
-    fn open(&mut self, vocabulary: Vocabulary) {
-        self.opened = Some(vocabulary);
+    fn open(&mut self, rig: Rig) {
+        self.opened = Some(rig);
     }
 
     fn deliver(&mut self, event: InterruptEvent) {
@@ -71,17 +72,17 @@ fn tick(seq: u64) -> Vec<u8> {
 }
 
 fn hello() -> Vec<u8> {
-    hello_for(Vocabulary::default())
+    hello_for(Rig::new("test", 0))
 }
 
-fn hello_for(vocabulary: Vocabulary) -> Vec<u8> {
+fn hello_for(rig: Rig) -> Vec<u8> {
     let mut frame = Vec::new();
     wire::encode(
         Kind::Hello,
         &Hello {
             version: wire::VERSION,
             client: "test".to_owned(),
-            vocabulary,
+            rig: to_json(&rig),
         },
         &mut frame,
     )
@@ -157,14 +158,10 @@ fn a_tick_before_the_hello_is_refused() {
 }
 
 #[test]
-fn the_arbiter_is_opened_with_the_bodys_vocabulary() {
+fn the_arbiter_is_opened_with_the_bodys_rig() {
     let mut server = Server::new(Counter::default(), "test".to_owned());
     let mut connection = Connection::default();
-    let body = Vocabulary {
-        muscles_f: vec!["forward".into()],
-        sensors_i: vec!["bumps".into()],
-        ..Vocabulary::default()
-    };
+    let body = Rig::new("forward", 7);
 
     assert_eq!(
         kind(server.answer(&mut connection, &hello_for(body.clone()))),
@@ -178,14 +175,8 @@ fn a_second_hello_for_another_body_is_refused() {
     let mut server = Server::new(Counter::default(), "test".to_owned());
     let mut connection = Connection::default();
 
-    let first = Vocabulary {
-        sensors_i: vec!["bumps".into()],
-        ..Vocabulary::default()
-    };
-    let second = Vocabulary {
-        sensors_i: vec!["hits".into()],
-        ..Vocabulary::default()
-    };
+    let first = Rig::new("bumps", 0);
+    let second = Rig::new("hits", 0);
 
     assert_eq!(
         kind(server.answer(&mut connection, &hello_for(first.clone()))),

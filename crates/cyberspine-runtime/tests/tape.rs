@@ -1,17 +1,16 @@
 //! The tape's own contract: what the writer puts in, the reader gets back.
 
-use cyberspine_arbiter::{Completion, Operation, Sensors, TicketId, Vocabulary};
-use cyberspine_core::rig::Fingerprint;
+use cyberspine_arbiter::{Completion, Operation, Sensors, TicketId};
+use cyberspine_core::rig::{Fingerprint, Name, Rig};
 use cyberspine_runtime::tape::SCHEMA;
 use cyberspine_runtime::{DecisionRecord, Params, Tape};
 
-fn vocabulary() -> Vocabulary {
-    Vocabulary {
-        muscles_f: vec!["brow".into()],
-        muscles_i: Vec::new(),
-        sensors_f: vec!["smile".into()],
-        sensors_i: vec!["mode".into()],
-    }
+fn rig() -> Rig {
+    let name = |text: &str| Name::new(text).expect("the test names are identifiers");
+    Rig::new("test", 1)
+        .muscle_f(name("brow"))
+        .sensor_f(name("smile"))
+        .sensor_i(name("mode"))
 }
 
 fn sensors(f: f32, i: i32) -> Sensors {
@@ -86,10 +85,10 @@ fn a_reading_of_another_shape_is_refused() {
     write(&path, &[sensors(0.5, 1)]);
 
     let tape = Tape::open(&path).expect("the tape reads");
-    let mut narrower = vocabulary();
+    let mut narrower = rig();
     narrower.sensors_f.clear();
     let error = tape.check(&narrower).expect_err("the reading is wider");
-    assert!(error.to_string().contains("vocabulary"), "{error}");
+    assert!(error.to_string().contains("rig"), "{error}");
 }
 
 #[test]

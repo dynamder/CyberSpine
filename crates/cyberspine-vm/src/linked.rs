@@ -53,7 +53,7 @@ pub type Official = Dummy;
 /// the manifest text, and `BoundFingerprint` deliberately has no constructor
 /// from bytes. The dummy therefore runs under [`ShapeOnly`] — the shape is still
 /// checked, the fingerprint is not — and the notice says so.
-fn dummy_from_image(image: &VerifiedImage) -> Result<DummyBackend, BackendError> {
+pub(crate) fn dummy_from_image(image: &VerifiedImage) -> Result<DummyBackend, BackendError> {
     let mut rig = Rig::new("dummy", 0);
 
     for muscle in image.muscles() {

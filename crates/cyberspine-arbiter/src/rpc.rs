@@ -22,9 +22,7 @@ pub use cyberspine_plugin::rpc::TcpTransport;
 use crate::remote::{RemoteArbiter, Transport};
 use crate::server::Server;
 use crate::wire;
-use crate::{
-    Arbiter, ArbiterError, Batch, Decision, InterruptEvent, Operation, Ruling, Vocabulary,
-};
+use crate::{Arbiter, ArbiterError, Batch, Decision, InterruptEvent, Operation, Rig, Ruling};
 
 /// How long one exchange may take before the arbiter is declared gone.
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(5);
@@ -43,24 +41,24 @@ impl Transport for TcpTransport {
 }
 
 /// Connect to a remote arbiter and start its worker thread.
-pub fn connect(address: &str, vocabulary: &Vocabulary) -> Result<RpcArbiter, ArbiterError> {
-    connect_with_timeout(address, DEFAULT_TIMEOUT, vocabulary)
+pub fn connect(address: &str, rig: &Rig) -> Result<RpcArbiter, ArbiterError> {
+    connect_with_timeout(address, DEFAULT_TIMEOUT, rig)
 }
 
 /// Connect with an exchange deadline other than [`DEFAULT_TIMEOUT`].
 pub fn connect_with_timeout(
     address: &str,
     timeout: Duration,
-    vocabulary: &Vocabulary,
+    rig: &Rig,
 ) -> Result<RpcArbiter, ArbiterError> {
-    let remote = connect_remote(address, timeout, vocabulary)?;
+    let remote = connect_remote(address, timeout, rig)?;
     Ok(RpcArbiter::start(remote))
 }
 
 fn connect_remote(
     address: &str,
     timeout: Duration,
-    vocabulary: &Vocabulary,
+    rig: &Rig,
 ) -> Result<RemoteArbiter<TcpTransport>, ArbiterError> {
     let transport = TcpTransport::connect(
         address,
@@ -70,7 +68,7 @@ fn connect_remote(
          runtime",
     )
     .map_err(ArbiterError::new)?;
-    RemoteArbiter::handshake(transport, vocabulary.clone())
+    RemoteArbiter::handshake(transport, rig.clone())
 }
 
 enum Command {

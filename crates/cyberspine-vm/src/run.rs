@@ -5,11 +5,11 @@ use cyberspine_diag::{Code, Diagnostic, Diagnostics};
 use cyberspine_run_report::RunReport;
 use cyberspine_runtime::io::read_image;
 use cyberspine_runtime::{
-    ArbiterSlot, Backend, Replay, ReplayBody, Report, Runtime, ShapeOnly, Strict, Tape, vocabulary,
+    ArbiterSlot, Backend, Replay, ReplayBody, Report, Runtime, ShapeOnly, Strict, Tape,
 };
 
 use crate::error::Error;
-use crate::linked::{LinkedBody, Notice};
+use crate::linked::{LinkedBody, Notice, dummy_from_image};
 use crate::open::{guard_outputs, load_rest, open_external, open_run, replay_config};
 use crate::options::{Options, RunMode};
 use crate::session::run_session;
@@ -93,12 +93,12 @@ fn open_replay(
         });
     }
 
-    let vocabulary = vocabulary(&image);
-    tape.check(&vocabulary).map_err(Error::Tape)?;
+    let body = dummy_from_image(&image)?;
+    tape.check(body.rig()).map_err(Error::Tape)?;
     let ticks = tape.ticks();
     let vars = tape.vars().clone();
     let (sensors, rulings) = tape.into_parts();
-    let body = ReplayBody::new(&vocabulary, sensors);
+    let body = ReplayBody::new(body, sensors);
 
     let config = replay_config(options, vars.clone())?;
     let (mut runtime, _) = Runtime::<ReplayBody, ShapeOnly>::start(

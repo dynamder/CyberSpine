@@ -8,7 +8,7 @@
 //! read and therefore allows outside the tick.
 
 use cyberspine_backend::BackendSpec;
-use cyberspine_core::rig::BoundFingerprint;
+use cyberspine_core::rig::{BoundFingerprint, Rig};
 use cyberspine_demo_maze_world::{DEFAULT_LAYOUT, Grid, Heading, MazeBackend, SensorF, SensorI};
 use cyberspine_runtime::{Backend, BackendError, MuscleCommand, Shape, Snapshot};
 
@@ -138,6 +138,13 @@ impl Wired {
 }
 
 impl Backend for Body {
+    fn rig(&self) -> &Rig {
+        match self {
+            Self::Linked(body) => body.rig(),
+            Self::Wired(wired) => wired.inner.rig(),
+        }
+    }
+
     fn fingerprint(&self) -> BoundFingerprint {
         match self {
             Self::Linked(body) => body.fingerprint(),

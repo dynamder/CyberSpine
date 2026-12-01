@@ -18,13 +18,16 @@ pub fn rig() -> Rig {
 }
 
 pub struct Panicky {
+    rig: Rig,
     fingerprint: BoundFingerprint,
 }
 
 impl Panicky {
     pub fn new() -> Self {
+        let rig = rig();
         Self {
-            fingerprint: BoundFingerprint::of(&rig()),
+            fingerprint: BoundFingerprint::of(&rig),
+            rig,
         }
     }
 }
@@ -36,6 +39,10 @@ impl Default for Panicky {
 }
 
 impl Backend for Panicky {
+    fn rig(&self) -> &Rig {
+        &self.rig
+    }
+
     fn fingerprint(&self) -> BoundFingerprint {
         self.fingerprint
     }

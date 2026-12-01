@@ -219,7 +219,7 @@ tick	brow_l	brow_r
 纸带只支持**镜像精确匹配**的重放：
 
 - 录制里的 `rig` 与 `hz` 必须与 `-i` 镜像相同，否则 `rt.replay`（退出 3）；
-- shape 由词汇表和镜像的装载检查兜住（`rt.shape-mismatch`）。
+- shape 由镜像的装载检查兜住（`rt.shape-mismatch`）。
 
 另外两条拒绝：纸带读不出或 schema 不认识（`rt.tape`，退出 5）；`--replay-run` 与
 `--backend` / `--interrupt` / `--replay` / `--var` / `--ticks` / `--until-halt` / `--unpaced` /

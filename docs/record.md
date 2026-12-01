@@ -58,7 +58,7 @@
 | `rulings` | 两条流之二：按宿主应用的顺序 |
 
 - `sensors[i]` 正好是 VM 在 tick `i` 交给程序的那四个数组（`SensorsView` 的 owned 形式）。
-- 名字表不进纸带：镜像带着它，`rig` 指纹相同即同一个后端，所以重放的词汇表由镜像给出，
+- 名字表不进纸带：镜像带着它，`rig` 指纹相同即同一个后端，所以重放的 rig 由镜像给出，
   与录制时逐字相同。
 - `rulings` 的元素与 `--decisions` 写出的行同形，只是不带 `kind`——数组名就是 kind。
   一条裁决记录 `ticket`、被应用的 `tick`、`operations`、`completion`。
@@ -85,7 +85,7 @@ payload 不属于契约，[`isa.md`](isa.md) G9）。
 
 1. 读整份文档，校验 `schema`；读不出或不认识是 `rt.tape`（退出 5）。
 2. 镜像由 `-i` 给出，逐项校验：`rig` 或 `hz` 不等 → `rt.replay`（3）。
-3. 用镜像的词汇表造一个 mock body：`shape()` 来自四张名字表，`sample()` 依次交回 `sensors`
+3. 用镜像的 rig 造一个 mock body：`shape()` 来自四张名字表，`sample()` 依次交回 `sensors`
    的读数，`commit()` / `step()` 空转。读数与镜像的槽位形状不等 → `rt.tape`（5）。
    它不驱动任何真实后端。
 4. 裁决直接从 `ruling` 记录回放（`Replay` 仲裁器），不需要外部仲裁器；`Load` 仍由宿主的

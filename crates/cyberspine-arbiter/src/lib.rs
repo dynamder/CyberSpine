@@ -26,6 +26,7 @@ use core::fmt;
 use cyberspine_diag::{Cause, Code};
 
 pub use cyberspine_id::{InstanceId, TicketId};
+pub use cyberspine_rig::Rig;
 use serde::{Deserialize, Serialize};
 
 pub mod abi;
@@ -64,8 +65,8 @@ pub struct InstanceView {
 /// VM's sensor view.
 ///
 /// The four arrays line up with the backend's slots, not with the image's tables;
-/// their names and lengths are in the [`Vocabulary`] the host hands over in
-/// [`Arbiter::open`]. A `Sensors` without that vocabulary is a row of numbers.
+/// their names and lengths are in the [`Rig`] the host hands over in
+/// [`Arbiter::open`]. A `Sensors` without that rig is a row of numbers.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Sensors {
     #[serde(with = "floats")]
@@ -74,23 +75,6 @@ pub struct Sensors {
     #[serde(with = "floats")]
     pub muscles_f: Vec<f32>,
     pub muscles_i: Vec<i32>,
-}
-
-/// The body's vocabulary: what each slot of a [`Sensors`] means.
-///
-/// One per session — every image of a run is bound to the same rig — so the host
-/// delivers it once, when it opens the arbiter, instead of repeating it on every
-/// event.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Vocabulary {
-    /// The f32 muscles, in read-back order (`Sensors::muscles_f`).
-    pub muscles_f: Vec<Box<str>>,
-    /// The i32 muscles, in read-back order (`Sensors::muscles_i`).
-    pub muscles_i: Vec<Box<str>>,
-    /// The backend's f32 observables, in slot order (`Sensors::f`).
-    pub sensors_f: Vec<Box<str>>,
-    /// The backend's i32 observables, in slot order (`Sensors::i`).
-    pub sensors_i: Vec<Box<str>>,
 }
 
 /// JSON has no NaN or infinities, so a non-finite float crosses as its `Display`
@@ -159,8 +143,8 @@ pub struct InterruptEvent {
     /// `Load` is still validated by the host's loader.
     pub actions: Vec<Box<str>>,
     pub image_hash: [u8; 32],
-    /// The body at the instant the `INTR` executed, named by the vocabulary the
-    /// host passed to [`Arbiter::open`].
+    /// The body at the instant the `INTR` executed, named by the rig the host
+    /// passed to [`Arbiter::open`].
     pub sensors: Sensors,
 }
 
@@ -370,10 +354,10 @@ pub trait Arbiter {
     /// The body the events belong to, delivered once before the first `deliver`.
     ///
     /// The host calls this when it installs an arbiter; a remote one receives the
-    /// vocabulary in its handshake instead, and the proxy's `open` is a no-op.
+    /// rig in its handshake instead, and the proxy's `open` is a no-op.
     /// The default keeps arbiters that only read `reason` unchanged.
-    fn open(&mut self, vocabulary: Vocabulary) {
-        let _ = vocabulary;
+    fn open(&mut self, rig: Rig) {
+        let _ = rig;
     }
 
     fn deliver(&mut self, event: InterruptEvent);
@@ -382,8 +366,8 @@ pub trait Arbiter {
 }
 
 impl<T: Arbiter + ?Sized> Arbiter for Box<T> {
-    fn open(&mut self, vocabulary: Vocabulary) {
-        (**self).open(vocabulary);
+    fn open(&mut self, rig: Rig) {
+        (**self).open(rig);
     }
 
     fn deliver(&mut self, event: InterruptEvent) {

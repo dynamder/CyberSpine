@@ -2,14 +2,11 @@
 
 use core::marker::PhantomData;
 
-use cyberspine_arbiter::{
-    Arbiter, ArbiterError, Notice, NoticeSource, Sensors, TicketId, Vocabulary,
-};
+use cyberspine_arbiter::{Arbiter, ArbiterError, Notice, NoticeSource, Sensors, TicketId};
 use cyberspine_core::binfmt::input::{InputError, ResolvedInputs};
 use cyberspine_core::binfmt::load::VerifiedImage;
-use cyberspine_core::binfmt::plan::{SensorFSource, SensorISource};
 use cyberspine_core::exec::{Coroutine, InstanceId, SensorsView};
-use cyberspine_core::rig::{BoundFingerprint, Fingerprint, MuscleType};
+use cyberspine_core::rig::{BoundFingerprint, Fingerprint, MuscleType, Rig};
 
 use crate::actions::ActionResolver;
 pub use crate::arbitration::Fallback;
@@ -30,7 +27,6 @@ pub struct Runtime<B: Backend, P: RigPolicy = Strict> {
     arbitration: Arbitration,
     records: Records,
     tape: Option<Tape>,
-    vocabulary: Vocabulary,
     resolver: Option<Box<dyn ActionResolver>>,
     notices: Option<Box<dyn NoticeSource>>,
     params: Params,
@@ -154,7 +150,6 @@ impl<B: Backend, P: RigPolicy> Runtime<B, P> {
         };
 
         let identity = Identity::of(&image);
-        let vocabulary = vocabulary(&image);
         let layer = image.header().layer;
         // The merge vector is image-sized; the body only fills the read-backs.
         let mut scheduler = Scheduler::new(image.muscles().len(), hz);
@@ -176,7 +171,6 @@ impl<B: Backend, P: RigPolicy> Runtime<B, P> {
                 arbitration: Arbitration::new(config.fallback),
                 records,
                 tape: config.tape,
-                vocabulary,
                 resolver: config.resolver,
                 notices: None,
                 params: config.params,
@@ -231,7 +225,7 @@ impl<B: Backend, P: RigPolicy> Runtime<B, P> {
     }
 
     pub fn set_arbiter(&mut self, mut slot: ArbiterSlot) -> Vec<Notice> {
-        slot.arbiter.open(self.vocabulary.clone());
+        slot.arbiter.open(self.body.rig().clone());
         let notices = self
             .notices
             .take()
@@ -416,10 +410,10 @@ impl<B: Backend, P: RigPolicy> Runtime<B, P> {
         self.body.shape()
     }
 
-    /// What the body's slots are called. One per session: every image is bound to
-    /// the same rig, so the vocabulary never changes after the first load.
-    pub fn vocabulary(&self) -> &Vocabulary {
-        &self.vocabulary
+    /// The body's declaration: what its slots are called. One per session —
+    /// every image is bound to the same rig, so it never changes.
+    pub fn rig(&self) -> &Rig {
+        self.body.rig()
     }
 
     pub fn overruns(&self) -> u64 {
@@ -609,52 +603,6 @@ fn mark_consumed(consumed: &mut Consumed, params: &Params, coroutine: &Coroutine
             consumed.record(name);
         }
     }
-}
-
-/// The image's names, in the order a snapshot reports their values.
-///
-/// The muscle table is already in read-back order; the sensor tables are not, so
-/// their `Backend` slots are resolved through the plan instead of by iteration.
-pub fn vocabulary(image: &VerifiedImage) -> Vocabulary {
-    let mut muscles_f = Vec::new();
-    let mut muscles_i = Vec::new();
-    for muscle in image.muscles() {
-        let name: Box<str> = image.name(muscle.name).into();
-        match muscle.ty {
-            MuscleType::F32 => muscles_f.push(name),
-            MuscleType::I32 => muscles_i.push(name),
-            MuscleType::String => {}
-        }
-    }
-
-    Vocabulary {
-        muscles_f,
-        muscles_i,
-        sensors_f: observables_f(image),
-        sensors_i: observables_i(image),
-    }
-}
-
-fn observables_f(image: &VerifiedImage) -> Vec<Box<str>> {
-    let (count, _) = image.plan().backend_counts();
-    let mut names = vec![Box::<str>::default(); count];
-    for (sensor, source) in image.sensors_f().iter().zip(&image.plan().f) {
-        if let SensorFSource::Backend(slot) = source {
-            names[*slot] = image.name(sensor.name).into();
-        }
-    }
-    names
-}
-
-fn observables_i(image: &VerifiedImage) -> Vec<Box<str>> {
-    let (_, count) = image.plan().backend_counts();
-    let mut names = vec![Box::<str>::default(); count];
-    for (sensor, source) in image.sensors_i().iter().zip(&image.plan().i) {
-        if let SensorISource::Backend(slot) = source {
-            names[*slot] = image.name(sensor.name).into();
-        }
-    }
-    names
 }
 
 fn admit<B: Backend, P: RigPolicy>(

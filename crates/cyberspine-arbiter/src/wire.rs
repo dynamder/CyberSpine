@@ -18,7 +18,7 @@ use cyberspine_frame as frame;
 pub use cyberspine_frame::{FrameError, HEADER_LEN, MAX_FRAME_LEN};
 use serde::{Deserialize, Serialize};
 
-use crate::{Decision, InterruptEvent, Vocabulary};
+use crate::{Decision, InterruptEvent};
 
 /// The first four bytes of every arbiter frame.
 pub const MAGIC: [u8; 4] = *b"CSPA";
@@ -28,10 +28,14 @@ pub const MAGIC: [u8; 4] = *b"CSPA";
 /// 3 added the per-load `params` of `Operation::Load`: an arbiter and a host
 /// only agree on a ruling when both spell every operation the same way.
 ///
-/// 4 added the body's vocabulary to `Hello` and `Sensors` to `InterruptEvent`:
-/// events carry values in the body's slot order, so an arbiter that reads them
-/// needs the names once, before the first event.
-pub const VERSION: u16 = 4;
+/// 4 added `Sensors` to `InterruptEvent`: events carry values in the body's slot
+/// order, so an arbiter that reads them needs the name table once, before the
+/// first event.
+///
+/// 5 makes that table the body's manifest (`Hello::rig`): a rig is the one
+/// spelling of "what this body is", and the arbiter already resolves names
+/// against it.
+pub const VERSION: u16 = 5;
 
 /// The largest a single `source`, `note` or action reference may be.
 ///
@@ -71,9 +75,10 @@ impl TryFrom<u8> for Kind {
 pub struct Hello {
     pub version: u16,
     pub client: String,
-    /// The body every event of this session belongs to. A second hello with a
-    /// different vocabulary is refused: one arbiter serves one body.
-    pub vocabulary: Vocabulary,
+    /// The body every event of this session belongs to, as its manifest text.
+    /// A second hello with a different rig is refused: one arbiter serves one
+    /// body.
+    pub rig: String,
 }
 
 /// What the arbiter says about itself. Opaque to the host; worth recording next

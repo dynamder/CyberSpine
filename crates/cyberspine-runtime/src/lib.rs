@@ -36,7 +36,7 @@ pub use records::{DecisionRecord, LoadLedger, Loaded, Records};
 pub use report::{Report, RoundTrace};
 pub use runtime::{
     ArbiterSlot, Fallback, LoadError, Permissive, RigPolicy, Runtime, RuntimeConfig, RuntimeError,
-    ShapeOnly, Strict, vocabulary,
+    ShapeOnly, Strict,
 };
 pub use scheduler::{DEFAULT_TRACE_CAPACITY, FaultRecord, Parked, Scheduler, TickRef, TraceIter};
 pub use tape::{EXHAUSTED, ReplayBody, Tape, TapeError};

@@ -8,8 +8,8 @@
 use std::collections::VecDeque;
 
 use cyberspine_arbiter::{
-    Arbiter, Batch, Completion, Decision, InstanceId, InterruptEvent, Operation, Params, Ruling,
-    TicketId, Vocabulary,
+    Arbiter, Batch, Completion, Decision, InstanceId, InterruptEvent, Operation, Params, Rig,
+    Ruling, TicketId,
 };
 
 /// How many bumps the probe accumulates before it calls the junction stuck.
@@ -85,11 +85,11 @@ impl Default for Junction {
 }
 
 impl Arbiter for Junction {
-    fn open(&mut self, vocabulary: Vocabulary) {
-        self.bumps = vocabulary
+    fn open(&mut self, rig: Rig) {
+        self.bumps = rig
             .sensors_i
             .iter()
-            .position(|name| name.as_ref() == "bumps");
+            .position(|name| name.as_str() == "bumps");
     }
 
     fn deliver(&mut self, event: InterruptEvent) {
@@ -171,8 +171,11 @@ fn finished(note: &str, instance: InstanceId) -> Ruling {
 mod tests {
     use super::*;
     use cyberspine_arbiter::{Sensors, TicketId};
+    use cyberspine_demo_maze_world::SensorI;
 
     fn event(bumps: i32) -> InterruptEvent {
+        let mut i = vec![0; SensorI::ALL.len()];
+        i[SensorI::Bumps.index()] = bumps;
         InterruptEvent {
             ticket: TicketId::new(1),
             instance: InstanceId::new(0),
@@ -185,7 +188,7 @@ mod tests {
             actions: Vec::new(),
             image_hash: [0; 32],
             sensors: Sensors {
-                i: vec![bumps],
+                i,
                 ..Sensors::default()
             },
         }
@@ -193,10 +196,7 @@ mod tests {
 
     fn opened() -> Junction {
         let mut arbiter = Junction::new();
-        arbiter.open(Vocabulary {
-            sensors_i: vec!["bumps".into()],
-            ..Vocabulary::default()
-        });
+        arbiter.open(cyberspine_demo_maze_world::rig());
         arbiter
     }
 

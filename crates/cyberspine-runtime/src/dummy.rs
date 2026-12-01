@@ -18,6 +18,7 @@ pub enum Call {
 
 /// What a backend did, in order, so a test can assert the tick's shape.
 pub struct DummyBackend {
+    rig: Rig,
     fingerprint: BoundFingerprint,
     muscles_f: Vec<f32>,
     muscles_i: Vec<i32>,
@@ -64,6 +65,7 @@ impl DummyBackend {
             i_slots,
             committed: Vec::new(),
             calls: Vec::new(),
+            rig,
         }
     }
 
@@ -103,6 +105,10 @@ impl DummyBackend {
 }
 
 impl Backend for DummyBackend {
+    fn rig(&self) -> &Rig {
+        &self.rig
+    }
+
     fn fingerprint(&self) -> BoundFingerprint {
         self.fingerprint
     }

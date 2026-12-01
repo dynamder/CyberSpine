@@ -142,7 +142,7 @@ pub(crate) fn run_loop<B: Backend, P: RigPolicy>(
     // the arbiter, the action directory and the decision log.
     let slot = match arbiter {
         Some(slot) => slot,
-        None => open_arbiter(options, runtime.vocabulary())?,
+        None => open_arbiter(options, runtime.rig())?,
     };
     for notice in runtime.set_arbiter(slot) {
         sink.push(into_diagnostic(notice));

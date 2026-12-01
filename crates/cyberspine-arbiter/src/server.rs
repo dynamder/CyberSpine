@@ -7,14 +7,14 @@
 pub use cyberspine_plugin::server::{Connection, Serve, panic_message};
 
 use crate::wire::{self, Failure, Hello, Kind, Rulings, Tick, Welcome, WireCause};
-use crate::{Arbiter, Decision, Operation, Vocabulary};
+use crate::{Arbiter, Decision, Operation, Rig};
 
 /// An arbiter plus the buffer its replies are built in.
 pub struct Server<A: Arbiter> {
     arbiter: A,
     build_id: String,
     reply: Vec<u8>,
-    body: Option<Vocabulary>,
+    body: Option<Rig>,
 }
 
 impl<A: Arbiter> Server<A> {
@@ -72,8 +72,13 @@ impl<A: Arbiter> Server<A> {
                         wire::VERSION
                     )));
                 }
+                let rig = cyberspine_manifest::from_json(&hello.rig)
+                    .map_err(|error| {
+                        protocol(format!("the hello's rig is not a manifest: {error}"))
+                    })?
+                    .rig;
                 match &self.body {
-                    Some(body) if body != &hello.vocabulary => {
+                    Some(body) if body != &rig => {
                         return Err(protocol(
                             "a second hello described a different body; one arbiter serves one body"
                                 .to_owned(),
@@ -81,8 +86,8 @@ impl<A: Arbiter> Server<A> {
                     }
                     Some(_) => {}
                     None => {
-                        self.arbiter.open(hello.vocabulary.clone());
-                        self.body = Some(hello.vocabulary);
+                        self.arbiter.open(rig.clone());
+                        self.body = Some(rig);
                     }
                 }
                 let welcome = Welcome {
@@ -179,7 +184,6 @@ fn first_overlong(decisions: &[Decision]) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::{Connection, Serve, Server};
-    use crate::Vocabulary;
     use crate::wire::{self, Failure, Hello, Kind, Tick};
 
     struct Exploding;
@@ -204,7 +208,9 @@ mod tests {
             &Hello {
                 version: wire::VERSION,
                 client: "test".to_owned(),
-                vocabulary: Vocabulary::default(),
+                rig:
+                    r#"{"rig":{"name":"t","version":0},"muscles":[],"sensors_f":[],"sensors_i":[]}"#
+                        .to_owned(),
             },
             &mut hello,
         )

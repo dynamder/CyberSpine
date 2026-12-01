@@ -10,7 +10,7 @@
 use core::fmt;
 
 use cyberspine_core::exec::MuscleCommand;
-use cyberspine_core::rig::BoundFingerprint;
+use cyberspine_core::rig::{BoundFingerprint, Rig};
 use cyberspine_diag::{Cause, Code};
 
 /// The code a body's failure gets when it does not name one itself. A body may
@@ -148,6 +148,13 @@ pub struct Snapshot<'s> {
 /// In-process bodies normally return `Ok(())`, but the signature is where a real
 /// device's "the serial port is gone" belongs instead of a panic.
 pub trait Backend {
+    /// The body's declaration: what its slots and muscles are called.
+    ///
+    /// The arbiter names the snapshot's values with it, so a body states once
+    /// what its numbers mean; [`Backend::fingerprint`] is the same declaration,
+    /// hashed.
+    fn rig(&self) -> &Rig;
+
     /// The rig this backend implements, computed once at construction.
     ///
     /// The host compares it with the image's before anything runs. It guards
@@ -192,6 +199,10 @@ pub trait Backend {
 /// A boxed body is a body: this is what lets a host hold
 /// `Box<dyn Backend>` and stay non-generic above the platform layer.
 impl<T: Backend + ?Sized> Backend for Box<T> {
+    fn rig(&self) -> &Rig {
+        (**self).rig()
+    }
+
     fn fingerprint(&self) -> BoundFingerprint {
         (**self).fingerprint()
     }

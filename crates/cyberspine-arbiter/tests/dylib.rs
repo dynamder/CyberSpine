@@ -8,7 +8,7 @@
 use std::path::PathBuf;
 
 use cyberspine_arbiter::{
-    Arbiter, Completion, InstanceId, InterruptEvent, Sensors, TicketId, Vocabulary, dylib,
+    Arbiter, Completion, InstanceId, InterruptEvent, Rig, Sensors, TicketId, dylib,
 };
 use cyberspine_testkit as testkit;
 
@@ -34,7 +34,7 @@ fn event() -> InterruptEvent {
 
 #[test]
 fn two_rounds_cross_the_library_boundary() {
-    let mut arbiter = dylib::open(&fixture(), &Vocabulary::default()).expect("the fixture loads");
+    let mut arbiter = dylib::open(&fixture(), &Rig::new("test", 0)).expect("the fixture loads");
     assert_eq!(arbiter.build_id(), "cyberspine-arbiter-fixture/0.1.0");
 
     arbiter.deliver(event());
@@ -61,7 +61,7 @@ fn two_rounds_cross_the_library_boundary() {
 fn a_missing_library_names_the_path_it_could_not_load() {
     let missing = std::env::temp_dir().join("cyberspine-absent-arbiter.dll");
 
-    let error = dylib::open(&missing, &Vocabulary::default()).expect_err("the file does not exist");
+    let error = dylib::open(&missing, &Rig::new("test", 0)).expect_err("the file does not exist");
 
     assert!(
         error.to_string().contains("cyberspine-absent-arbiter"),
