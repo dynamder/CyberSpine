@@ -46,7 +46,7 @@
      "sensors": {"f": [4.0, 11.0], "i": [4], "muscles_f": [0.5], "muscles_i": []}},
 
     {"kind": "ruling", "ticket": 1, "tick": 8,
-     "operations": [{"load": {"action": "reverse.csa", "params": {}}}],
+     "operations": [{"load": {"action": "maze.csa", "params": {"turn": "1"}}}],
      "completion": "unfinished"}
   ]
 }
@@ -99,6 +99,8 @@
    `--actions` 解析——纸带不存动作字节，重放必须给同一批动作。
 5. 长度 = `tick` 记录数；跑完即止。mock body 在纸带用尽后仍被要求读数时，报
    `rt.replay-exhausted`（退出 5）——这只会在纸带损坏或 VM 不再是纯函数时发生。
+   重放的结局由重放循环归纳（跑满纸带是 `budget`），不含录制时宿主的停止原因
+   （`--until-halt`、Ctrl-C）；它只影响 `--report` 的 `outcome` 标签，不影响轨迹。
 
 重放隐含 unpaced；它与 `--backend`、`--interrupt`、`--replay`、`--var`、`--ticks`、
 `--until-halt`、`--unpaced`、`--record` 同用是用法错误（退出 2）。
