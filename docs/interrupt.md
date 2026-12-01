@@ -390,7 +390,7 @@ pub trait ActionResolver {
 
 - CLI 的实现是"目录 + 文件名"：名字必须是单个路径分量（拒绝 `/`、`\`、`..`），再交给
   `read_image`。这是卫生规则，不是安全边界——仲裁器与 body 同级可信。
-- `Load` 由 VM 执行：解析 → 读文件 + loader → `Runtime::load_with`，装载的绑定覆盖宿主的
+- `Load` 由 VM 执行：解析 → 读文件 + loader → `Runtime::load`（`params` 随装载传入），装载的绑定覆盖宿主的
   `--var`。装载失败时跳过该操作，`completion` 照常执行。`Arbitration::poll` 产出 `Effect::Load`，
   `Runtime::tick` 的 `apply` 是唯一执行点，`cyinevm` 和 maze 示例共用它。
 - 不通过 MessagePack 传镜像字节：动作集合在任一瞬时是确定的，用引用 + 宿主解析即可。

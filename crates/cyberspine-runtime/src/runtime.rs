@@ -170,30 +170,18 @@ impl<B: Backend, P: RigPolicy> Runtime<B, P> {
 
     /// Load another action under the policy the VM was constructed with.
     ///
-    /// The action's inputs come from the host's parameters. A ruling that wants
-    /// to bind one load differently uses [`Runtime::load_with`], which is what
-    /// [`Operation::Load`](cyberspine_arbiter::Operation::Load) applies.
+    /// `params` bind this instance's inputs and win over the host's values for
+    /// the same name, so a ruling can pick an item slot without the host having
+    /// to know it (`docs/interrupt.md` §7.2). Pass `Params::default()` to load
+    /// with the host's values only.
     pub fn load(
         &mut self,
         image: VerifiedImage,
         action: Box<str>,
-    ) -> Result<InstanceId, LoadError> {
-        self.load_with(image, action, &Params::default())
-    }
-
-    /// Load `image`, binding `params` to its inputs.
-    ///
-    /// `params` win over the host's own values for this instance only, so a
-    /// ruling can pick an item slot without the host having to know it
-    /// (`docs/interrupt.md` §7.2).
-    pub fn load_with(
-        &mut self,
-        image: VerifiedImage,
-        action: Box<str>,
-        params: &Params,
+        params: Params,
     ) -> Result<InstanceId, LoadError> {
         admit::<B, P>(&self.body, self.scheduler.hz(), &image)?;
-        let inputs = resolve(&image, params, &self.params)?;
+        let inputs = resolve(&image, &params, &self.params)?;
         let identity = Identity::of(&image);
         let id = self.scheduler.insert(image, action.clone(), inputs);
         self.records.push_load(id, identity, action);
@@ -300,7 +288,7 @@ impl<B: Backend, P: RigPolicy> Runtime<B, P> {
                     ticket,
                     action,
                     params,
-                } => self.load_action(ticket, &action, &params, reports),
+                } => self.load_action(ticket, &action, params, reports),
                 Effect::Stop { ticket, instance } => {
                     if !self.stop(instance) {
                         reports.push(Report::Action {
@@ -347,7 +335,7 @@ impl<B: Backend, P: RigPolicy> Runtime<B, P> {
         &mut self,
         ticket: TicketId,
         action: &str,
-        params: &Params,
+        params: Params,
         reports: &mut Vec<Report>,
     ) {
         let resolved = match self.resolver.as_deref() {
@@ -373,7 +361,7 @@ impl<B: Backend, P: RigPolicy> Runtime<B, P> {
                 return;
             }
         };
-        if let Err(error) = self.load_with(image, action.into(), params) {
+        if let Err(error) = self.load(image, action.into(), params) {
             reports.push(Report::Action {
                 ticket,
                 message: format!("`{action}` does not fit: {error}").into_boxed_str(),

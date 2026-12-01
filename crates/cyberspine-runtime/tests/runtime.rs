@@ -21,7 +21,7 @@ use std::marker::PhantomData;
 
 use cyberspine_runtime::MuscleCommand;
 use cyberspine_runtime::{
-    Backend, Call, DummyBackend, FaultRecord, InstanceId, LoadError, Permissive, RigPolicy,
+    Backend, Call, DummyBackend, FaultRecord, InstanceId, LoadError, Params, Permissive, RigPolicy,
     Runtime, RuntimeConfig, Snapshot, Strict,
 };
 
@@ -62,7 +62,7 @@ trait LoadOne {
 
 impl<B: Backend, P: RigPolicy> LoadOne for Runtime<B, P> {
     fn load_one(&mut self, image: VerifiedImage) -> Result<InstanceId, LoadError> {
-        self.load(image, Box::default())
+        self.load(image, Box::default(), Params::default())
     }
 }
 

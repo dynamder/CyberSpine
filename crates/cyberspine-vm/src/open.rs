@@ -7,7 +7,8 @@ use cyberspine_backend::BackendSpec;
 use cyberspine_core::binfmt::load::VerifiedImage;
 use cyberspine_runtime::io::read_image;
 use cyberspine_runtime::{
-    ActionDirectory, ActionResolver, Backend, Fallback, Log, RigPolicy, Runtime, RuntimeConfig,
+    ActionDirectory, ActionResolver, Backend, Fallback, Log, Params, RigPolicy, Runtime,
+    RuntimeConfig,
 };
 
 use crate::error::Error;
@@ -87,7 +88,11 @@ pub(crate) fn load_rest<B: Backend, P: RigPolicy>(
             source,
         })?;
         runtime
-            .load(image, path.display().to_string().into_boxed_str())
+            .load(
+                image,
+                path.display().to_string().into_boxed_str(),
+                Params::default(),
+            )
             .map_err(|source| Error::Load {
                 path: path.clone(),
                 source,
