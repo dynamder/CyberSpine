@@ -85,7 +85,7 @@ impl From<RuntimeError> for Error {
         match source {
             RuntimeError::Backend(error) => Self::Backend(error),
             RuntimeError::Decisions(error) => Self::from(error),
-            RuntimeError::Record(error) => Self::Tape(error),
+            RuntimeError::Tape(error) => Self::Tape(error),
         }
     }
 }

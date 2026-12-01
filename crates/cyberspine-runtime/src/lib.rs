@@ -17,11 +17,11 @@ mod id;
 pub mod io;
 pub mod notice;
 pub mod params;
-pub mod record;
 pub mod records;
 pub mod report;
 pub mod runtime;
 pub mod scheduler;
+pub mod tape;
 
 mod arbitration;
 
@@ -32,7 +32,6 @@ pub use decisions::{Log, LogError, Record, Replay, ReplayReport};
 pub use dummy::{Call, DummyBackend};
 pub use notice::into_diagnostic;
 pub use params::{Params, ParamsError, collect as collect_params, parse as parse_param};
-pub use record::{EXHAUSTED, ReplayBody, Tape, TapeError};
 pub use records::{DecisionRecord, LoadLedger, Loaded, Records};
 pub use report::{Report, RoundTrace};
 pub use runtime::{
@@ -40,3 +39,4 @@ pub use runtime::{
     ShapeOnly, Strict, vocabulary,
 };
 pub use scheduler::{DEFAULT_TRACE_CAPACITY, FaultRecord, Parked, Scheduler, TickRef, TraceIter};
+pub use tape::{EXHAUSTED, ReplayBody, Tape, TapeError};

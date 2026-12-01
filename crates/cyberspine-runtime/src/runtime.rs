@@ -17,10 +17,10 @@ use crate::arbitration::{Arbitration, Effect};
 use crate::backend::{Backend, BackendError, Shape, Snapshot};
 use crate::decisions::{Log, LogError};
 use crate::params::{Consumed, Params};
-use crate::record::{Tape, TapeError};
 use crate::records::{Identity, Records};
 use crate::report::Report;
 use crate::scheduler::{FaultRecord, Scheduler, TraceIter};
+use crate::tape::{Tape, TapeError};
 
 /// A backend and the policy its images will be admitted under.
 pub struct Runtime<B: Backend, P: RigPolicy = Strict> {
@@ -29,7 +29,7 @@ pub struct Runtime<B: Backend, P: RigPolicy = Strict> {
     scheduler: Scheduler,
     arbitration: Arbitration,
     records: Records,
-    record: Option<Tape>,
+    tape: Option<Tape>,
     vocabulary: Vocabulary,
     resolver: Option<Box<dyn ActionResolver>>,
     notices: Option<Box<dyn NoticeSource>>,
@@ -98,7 +98,7 @@ pub struct RuntimeConfig {
     pub resolver: Option<Box<dyn ActionResolver>>,
     pub decisions: Option<Log>,
     /// The run tape, opened by the host with the image it is about to start.
-    pub record: Option<Tape>,
+    pub tape: Option<Tape>,
     pub fallback: Fallback,
     /// Host-supplied input values (`cyinevm --var`). Applied per image load.
     pub params: Params,
@@ -109,7 +109,7 @@ impl Default for RuntimeConfig {
         Self {
             resolver: None,
             decisions: None,
-            record: None,
+            tape: None,
             fallback: Fallback::Stop,
             params: Params::default(),
         }
@@ -175,7 +175,7 @@ impl<B: Backend, P: RigPolicy> Runtime<B, P> {
                 scheduler,
                 arbitration: Arbitration::new(config.fallback),
                 records,
-                record: config.record,
+                tape: config.tape,
                 vocabulary,
                 resolver: config.resolver,
                 notices: None,
@@ -258,8 +258,7 @@ impl<B: Backend, P: RigPolicy> Runtime<B, P> {
         self.body.sample(&mut self.snapshot.snapshot())?;
 
         let parked = self.scheduler.resume(&self.snapshot.view());
-        let sensors =
-            (self.record.is_some() || !parked.is_empty()).then(|| self.snapshot.sensors());
+        let sensors = (self.tape.is_some() || !parked.is_empty()).then(|| self.snapshot.sensors());
 
         let dt = self.scheduler.dt();
         let commands = self.scheduler.merge();
@@ -281,7 +280,7 @@ impl<B: Backend, P: RigPolicy> Runtime<B, P> {
         let mut reports = poll.reports;
         self.apply(poll.effects, &mut reports);
 
-        if let (Some(tape), Some(sensors)) = (self.record.as_mut(), sensors.as_ref()) {
+        if let (Some(tape), Some(sensors)) = (self.tape.as_mut(), sensors.as_ref()) {
             tape.tick(sensors);
             for record in &poll.decisions {
                 tape.ruling(record);
@@ -493,7 +492,7 @@ impl<B: Backend, P: RigPolicy> Runtime<B, P> {
 
     /// Close the tape and flush the decision log, when this run keeps either.
     pub fn finish(self) -> Result<(), RuntimeError> {
-        if let Some(tape) = self.record {
+        if let Some(tape) = self.tape {
             tape.finish()?;
         }
         self.records.finish()?;
@@ -509,7 +508,7 @@ pub enum RuntimeError {
     #[error(transparent)]
     Decisions(#[from] LogError),
     #[error(transparent)]
-    Record(#[from] TapeError),
+    Tape(#[from] TapeError),
 }
 
 /// What a VM demands of an image's identity.

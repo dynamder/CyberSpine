@@ -125,7 +125,7 @@ pub(crate) fn open_run<B: Backend, P: RigPolicy>(
     let config = RuntimeConfig {
         resolver: open_actions(options)?,
         decisions: open_decisions(options)?,
-        record: open_tape(options, &image),
+        tape: open_tape(options, &image),
         fallback: fallback(options.on_interrupt),
         params: options.params.clone(),
     };
@@ -193,7 +193,7 @@ pub(crate) fn replay_config(options: &Options, params: Params) -> Result<Runtime
     Ok(RuntimeConfig {
         resolver: open_actions(options)?,
         decisions: open_decisions(options)?,
-        record: None,
+        tape: None,
         fallback: fallback(options.on_interrupt),
         params,
     })

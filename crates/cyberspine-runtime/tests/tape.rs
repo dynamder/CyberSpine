@@ -2,7 +2,7 @@
 
 use cyberspine_arbiter::{Completion, Operation, Sensors, TicketId, Vocabulary};
 use cyberspine_core::rig::Fingerprint;
-use cyberspine_runtime::record::SCHEMA;
+use cyberspine_runtime::tape::SCHEMA;
 use cyberspine_runtime::{DecisionRecord, Params, Tape};
 
 fn vocabulary() -> Vocabulary {
