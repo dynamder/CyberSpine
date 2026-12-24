@@ -3,6 +3,7 @@
 use core::marker::PhantomData;
 
 use cyberspine_arbiter::{Arbiter, ArbiterError, Notice, NoticeSource, Sensors, TicketId};
+use cyberspine_core::binfmt::ReasonView;
 use cyberspine_core::binfmt::input::{InputError, ResolvedInputs};
 use cyberspine_core::binfmt::load::VerifiedImage;
 use cyberspine_core::exec::{Coroutine, InstanceId, SensorsView};
@@ -34,6 +35,8 @@ pub struct Runtime<B: Backend, P: RigPolicy = Strict> {
     accumulator: f64,
     max_ticks_per_frame: u32,
     overruns: u64,
+    retain_sensors: bool,
+    latest_sensors: Sensors,
     _policy: PhantomData<P>,
 }
 
@@ -178,6 +181,8 @@ impl<B: Backend, P: RigPolicy> Runtime<B, P> {
                 accumulator: 0.0,
                 max_ticks_per_frame: 8,
                 overruns: 0,
+                retain_sensors: false,
+                latest_sensors: Sensors::default(),
                 _policy: PhantomData,
             },
             id,
@@ -252,7 +257,8 @@ impl<B: Backend, P: RigPolicy> Runtime<B, P> {
         self.body.sample(&mut self.snapshot.snapshot())?;
 
         let parked = self.scheduler.resume(&self.snapshot.view());
-        let sensors = (self.tape.is_some() || !parked.is_empty()).then(|| self.snapshot.sensors());
+        let sensors = (self.tape.is_some() || !parked.is_empty() || self.retain_sensors)
+            .then(|| self.snapshot.sensors());
 
         let dt = self.scheduler.dt();
         let commands = self.scheduler.merge();
@@ -281,6 +287,11 @@ impl<B: Backend, P: RigPolicy> Runtime<B, P> {
             }
         }
         self.records.write_decisions(poll.decisions)?;
+        if self.retain_sensors
+            && let Some(sensors) = sensors
+        {
+            self.latest_sensors = sensors;
+        }
 
         Ok(reports)
     }
@@ -418,6 +429,35 @@ impl<B: Backend, P: RigPolicy> Runtime<B, P> {
 
     pub fn overruns(&self) -> u64 {
         self.overruns
+    }
+
+    /// Keep the body's latest sample for [`Runtime::latest_sensors`].
+    ///
+    /// Off by default so a run that never asks for it clones no sample.
+    pub fn set_sensor_retention(&mut self, retain: bool) {
+        if retain && !self.retain_sensors {
+            self.retain_sensors = true;
+            self.latest_sensors = self.snapshot.sensors();
+        } else if !retain {
+            self.retain_sensors = false;
+        }
+    }
+
+    /// The last sample the body reported; zeros once retention is enabled
+    /// before the first tick.
+    pub fn latest_sensors(&self) -> &Sensors {
+        &self.latest_sensors
+    }
+
+    /// The string variables of one loaded instance, in its `vars_s` order.
+    pub fn string_vars(&self, id: InstanceId) -> Option<Vec<&str>> {
+        let coroutine = self.scheduler.coroutine(id)?;
+        let count = coroutine.image().vars_s().len();
+        Some(
+            (0..count)
+                .filter_map(|index| coroutine.vs(index as u32))
+                .collect(),
+        )
     }
 
     pub fn instances(&self) -> usize {
