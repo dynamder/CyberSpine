@@ -144,6 +144,7 @@ fn name(text: &'static str) -> Name {
 pub struct MazeBackend {
     grid: Grid,
     fingerprint: BoundFingerprint,
+    rig: Rig,
     x: i32,
     y: i32,
     heading: Heading,
@@ -161,9 +162,11 @@ impl MazeBackend {
 
     pub fn with_grid(grid: Grid) -> Self {
         let (x, y) = grid.start();
+        let rig = rig();
         Self {
-            fingerprint: BoundFingerprint::of(&rig()),
+            fingerprint: BoundFingerprint::of(&rig),
             grid,
+            rig,
             x,
             y,
             heading: Heading::East,
@@ -227,6 +230,10 @@ impl Default for MazeBackend {
 }
 
 impl Backend for MazeBackend {
+    fn rig(&self) -> &Rig {
+        &self.rig
+    }
+
     fn fingerprint(&self) -> BoundFingerprint {
         self.fingerprint
     }

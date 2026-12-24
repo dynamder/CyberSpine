@@ -2,7 +2,9 @@
 
 use cyberspine_diag::Diagnostics;
 use cyberspine_run_report::{InstanceReport, Outcome, RunReport};
-use cyberspine_runtime::{Backend, Report, RigPolicy, Runtime, into_diagnostic};
+use cyberspine_runtime::{
+    ArbiterSlot, Backend, Report, RigPolicy, Runtime, RuntimeError, into_diagnostic,
+};
 
 use crate::arbiter::open_arbiter;
 use crate::drive::drive;
@@ -16,8 +18,9 @@ pub(crate) fn run_session<B: Backend, P: RigPolicy>(
     options: &Options,
     sink: &mut Diagnostics,
     on_event: &mut dyn FnMut(&Report),
+    arbiter: Option<ArbiterSlot>,
 ) -> (RunReport, Option<Error>) {
-    let result = run_loop(&mut runtime, options, sink, on_event);
+    let result = run_loop(&mut runtime, options, sink, on_event, arbiter);
 
     let outcome = match &result {
         Ok(ending) => match ending {
@@ -62,13 +65,15 @@ pub(crate) fn run_session<B: Backend, P: RigPolicy>(
 
     match runtime.finish() {
         Ok(()) => (report, result.err()),
-        Err(source) => (
-            report,
-            Some(Error::Decisions {
-                source,
-                run: result.err().map(Box::new),
-            }),
-        ),
+        Err(error) => {
+            let run = result.err().map(Box::new);
+            let error = match error {
+                RuntimeError::Decisions(source) => Error::Decisions { source, run },
+                RuntimeError::Tape(source) => Error::Tape(source),
+                RuntimeError::Backend(source) => Error::Backend(source),
+            };
+            (report, Some(error))
+        }
     }
 }
 
@@ -89,6 +94,7 @@ pub(crate) fn run_loop<B: Backend, P: RigPolicy>(
     options: &Options,
     sink: &mut Diagnostics,
     on_event: &mut dyn FnMut(&Report),
+    arbiter: Option<ArbiterSlot>,
 ) -> Result<Ending, Error> {
     if !options.quiet {
         let shape = runtime.shape();
@@ -134,7 +140,10 @@ pub(crate) fn run_loop<B: Backend, P: RigPolicy>(
 
     // `--ticks 0` means "load and validate, do not tick", so it must still open
     // the arbiter, the action directory and the decision log.
-    let slot = open_arbiter(options)?;
+    let slot = match arbiter {
+        Some(slot) => slot,
+        None => open_arbiter(options, runtime.rig())?,
+    };
     for notice in runtime.set_arbiter(slot) {
         sink.push(into_diagnostic(notice));
     }

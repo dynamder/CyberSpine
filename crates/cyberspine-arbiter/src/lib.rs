@@ -26,6 +26,7 @@ use core::fmt;
 use cyberspine_diag::{Cause, Code};
 
 pub use cyberspine_id::{InstanceId, TicketId};
+pub use cyberspine_rig::Rig;
 use serde::{Deserialize, Serialize};
 
 pub mod abi;
@@ -60,11 +61,68 @@ pub struct InstanceView {
     pub layer: u16,
 }
 
+/// What the body reported at the instant of the interrupt: the owned form of the
+/// VM's sensor view.
+///
+/// The four arrays line up with the backend's slots, not with the image's tables;
+/// their names and lengths are in the [`Rig`] the host hands over in
+/// [`Arbiter::open`]. A `Sensors` without that rig is a row of numbers.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Sensors {
+    #[serde(with = "floats")]
+    pub f: Vec<f32>,
+    pub i: Vec<i32>,
+    #[serde(with = "floats")]
+    pub muscles_f: Vec<f32>,
+    pub muscles_i: Vec<i32>,
+}
+
+/// JSON has no NaN or infinities, so a non-finite float crosses as its `Display`
+/// spelling (`"NaN"`, `"inf"`, `"-inf"`), which `f32::from_str` reads back. The
+/// payload of a NaN was never part of the contract (`docs/isa.md` §G9).
+mod floats {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    #[derive(Serialize, Deserialize)]
+    #[serde(untagged)]
+    enum Open {
+        Number(f32),
+        Text(String),
+    }
+
+    pub fn serialize<S: Serializer>(values: &[f32], serializer: S) -> Result<S::Ok, S::Error> {
+        let open: Vec<Open> = values.iter().copied().map(open).collect();
+        open.serialize(serializer)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<f32>, D::Error> {
+        Ok(Vec::<Open>::deserialize(deserializer)?
+            .into_iter()
+            .map(close)
+            .collect())
+    }
+
+    fn open(value: f32) -> Open {
+        if value.is_finite() {
+            Open::Number(value)
+        } else {
+            Open::Text(value.to_string())
+        }
+    }
+
+    fn close(value: Open) -> f32 {
+        match value {
+            Open::Number(number) => number,
+            Open::Text(text) => text.parse().unwrap_or(f32::NAN),
+        }
+    }
+}
+
 /// Everything an arbiter is allowed to know about one interrupt.
 ///
 /// It carries an id instead of the host's ticket: the ticket cannot be built
 /// outside the session, and an arbiter that could hold one could replay it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct InterruptEvent {
     pub ticket: TicketId,
     /// The instance that raised the interrupt. `Stop` addresses it implicitly;
@@ -85,6 +143,9 @@ pub struct InterruptEvent {
     /// `Load` is still validated by the host's loader.
     pub actions: Vec<Box<str>>,
     pub image_hash: [u8; 32],
+    /// The body at the instant the `INTR` executed, named by the rig the host
+    /// passed to [`Arbiter::open`].
+    pub sensors: Sensors,
 }
 
 /// An atomic operation on the world around the interrupt.
@@ -290,12 +351,25 @@ impl std::error::Error for ArbiterError {}
 /// asynchronous one uses it for deadlines, and a replaying one uses it to
 /// release each recorded round at the tick it was originally applied.
 pub trait Arbiter {
+    /// The body the events belong to, delivered once before the first `deliver`.
+    ///
+    /// The host calls this when it installs an arbiter; a remote one receives the
+    /// rig in its handshake instead, and the proxy's `open` is a no-op.
+    /// The default keeps arbiters that only read `reason` unchanged.
+    fn open(&mut self, rig: Rig) {
+        let _ = rig;
+    }
+
     fn deliver(&mut self, event: InterruptEvent);
 
     fn take(&mut self, now: u64) -> Batch;
 }
 
 impl<T: Arbiter + ?Sized> Arbiter for Box<T> {
+    fn open(&mut self, rig: Rig) {
+        (**self).open(rig);
+    }
+
     fn deliver(&mut self, event: InterruptEvent) {
         (**self).deliver(event);
     }

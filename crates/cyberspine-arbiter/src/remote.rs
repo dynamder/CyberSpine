@@ -20,7 +20,7 @@
 //! peer that will never answer.
 
 use crate::wire::{self, Kind, Rulings, Tick, Welcome};
-use crate::{Arbiter, ArbiterError, Batch, Decision, InterruptEvent, Operation, Ruling};
+use crate::{Arbiter, ArbiterError, Batch, Decision, InterruptEvent, Operation, Rig, Ruling};
 
 /// One request frame in, one reply frame out.
 ///
@@ -51,11 +51,17 @@ impl<T: Transport> core::fmt::Debug for RemoteArbiter<T> {
 }
 
 impl<T: Transport> RemoteArbiter<T> {
-    /// Introduce the host, then pin the protocol version the arbiter speaks.
-    pub fn handshake(mut transport: T) -> Result<Self, ArbiterError> {
+    /// Introduce the host and the body, then pin the protocol version the arbiter
+    /// speaks.
+    ///
+    /// The rig travels here, once: every later event carries values in that
+    /// rig's slot order, and repeating the declaration per event would be a copy
+    /// of a static fact on the hot path.
+    pub fn handshake(mut transport: T, rig: Rig) -> Result<Self, ArbiterError> {
         let hello = wire::Hello {
             version: wire::VERSION,
             client: format!("cyberspine-arbiter/{}", env!("CARGO_PKG_VERSION")),
+            rig: cyberspine_manifest::to_json(&rig),
         };
 
         let mut request = Vec::new();

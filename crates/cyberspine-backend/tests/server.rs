@@ -4,14 +4,10 @@
 use cyberspine_backend::server::{Connection, Serve, Server};
 use cyberspine_backend::wire::{self, Failure, Kind, MAX_FRAME_LEN, Sample};
 use cyberspine_manifest::from_json;
-use cyberspine_rig::BoundFingerprint;
+use cyberspine_rig::{BoundFingerprint, Rig};
 use cyberspine_runtime::{Backend, BackendError, MuscleCommand, Shape, Snapshot};
 
 const RIG: &str = r#"{"rig":{"name":"probe","version":1},"muscles":[{"name":"m0","type":"f32"}],"sensors_f":[],"sensors_i":[]}"#;
-
-fn fingerprint() -> BoundFingerprint {
-    BoundFingerprint::of(&from_json(RIG).expect("the test manifest parses").rig)
-}
 
 fn sample_request(seq: u32) -> Vec<u8> {
     let mut request = Vec::new();
@@ -26,20 +22,24 @@ fn failure(reply: &[u8]) -> Failure {
 }
 
 struct HugeError {
-    fingerprint: BoundFingerprint,
+    rig: Rig,
 }
 
 impl HugeError {
     fn new() -> Self {
         Self {
-            fingerprint: fingerprint(),
+            rig: from_json(RIG).expect("the test manifest parses").rig,
         }
     }
 }
 
 impl Backend for HugeError {
+    fn rig(&self) -> &Rig {
+        &self.rig
+    }
+
     fn fingerprint(&self) -> BoundFingerprint {
-        self.fingerprint
+        BoundFingerprint::of(&self.rig)
     }
 
     fn shape(&self) -> Shape {
@@ -90,20 +90,24 @@ fn an_overlong_body_error_is_truncated_to_a_legal_frame() {
 }
 
 struct Panicky {
-    fingerprint: BoundFingerprint,
+    rig: Rig,
 }
 
 impl Panicky {
     fn new() -> Self {
         Self {
-            fingerprint: fingerprint(),
+            rig: from_json(RIG).expect("the test manifest parses").rig,
         }
     }
 }
 
 impl Backend for Panicky {
+    fn rig(&self) -> &Rig {
+        &self.rig
+    }
+
     fn fingerprint(&self) -> BoundFingerprint {
-        self.fingerprint
+        BoundFingerprint::of(&self.rig)
     }
 
     fn shape(&self) -> Shape {

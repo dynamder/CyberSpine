@@ -21,6 +21,7 @@ pub mod records;
 pub mod report;
 pub mod runtime;
 pub mod scheduler;
+pub mod tape;
 
 mod arbitration;
 
@@ -38,3 +39,4 @@ pub use runtime::{
     ShapeOnly, Strict,
 };
 pub use scheduler::{DEFAULT_TRACE_CAPACITY, FaultRecord, Parked, Scheduler, TickRef, TraceIter};
+pub use tape::{EXHAUSTED, ReplayBody, Tape, TapeError};

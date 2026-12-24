@@ -6,16 +6,23 @@
 
 use cyberspine_arbiter::wire::{self, Hello, Kind, Tick};
 use cyberspine_arbiter::{
-    Arbiter, Batch, Connection, Decision, InstanceId, InterruptEvent, Ruling, Server, TicketId,
+    Arbiter, Batch, Connection, Decision, InstanceId, InterruptEvent, Rig, Ruling, Sensors, Server,
+    TicketId,
 };
+use cyberspine_manifest::to_json;
 
 /// Counts what it was asked to deliver and answers one `Finished` per event.
 #[derive(Default)]
 struct Counter {
     delivered: Vec<TicketId>,
+    opened: Option<Rig>,
 }
 
 impl Arbiter for Counter {
+    fn open(&mut self, rig: Rig) {
+        self.opened = Some(rig);
+    }
+
     fn deliver(&mut self, event: InterruptEvent) {
         self.delivered.push(event.ticket);
     }
@@ -45,6 +52,7 @@ fn event(seq: u64) -> InterruptEvent {
         instances: Vec::new(),
         actions: Vec::new(),
         image_hash: [0; 32],
+        sensors: Sensors::default(),
     }
 }
 
@@ -64,12 +72,17 @@ fn tick(seq: u64) -> Vec<u8> {
 }
 
 fn hello() -> Vec<u8> {
+    hello_for(Rig::new("test", 0))
+}
+
+fn hello_for(rig: Rig) -> Vec<u8> {
     let mut frame = Vec::new();
     wire::encode(
         Kind::Hello,
         &Hello {
             version: wire::VERSION,
             client: "test".to_owned(),
+            rig: to_json(&rig),
         },
         &mut frame,
     )
@@ -88,8 +101,9 @@ fn a_new_connection_does_not_answer_with_the_previous_connections_reply() {
     let mut first = Connection::default();
     let mut second = Connection::default();
 
-    // The first host ticks once and goes away. Its reply is what the server's
-    // buffer holds when the second host introduces itself.
+    // The first host introduces itself and ticks once, then goes away. Its reply
+    // is what the server's buffer holds when the second host introduces itself.
+    assert_eq!(kind(server.answer(&mut first, &hello())), Kind::Hello);
     assert_eq!(kind(server.answer(&mut first, &tick(0))), Kind::Tick);
     assert_eq!(kind(server.answer(&mut second, &hello())), Kind::Hello);
 
@@ -116,6 +130,7 @@ fn a_retry_on_one_connection_is_still_a_lookup() {
     let mut server = Server::new(Counter::default(), "test".to_owned());
     let mut connection = Connection::default();
 
+    assert_eq!(kind(server.answer(&mut connection, &hello())), Kind::Hello);
     let first = server.answer(&mut connection, &tick(0)).to_vec();
     let retry = server.answer(&mut connection, &tick(0)).to_vec();
 
@@ -127,4 +142,50 @@ fn a_retry_on_one_connection_is_still_a_lookup() {
         1,
         "the retried frame was not delivered a second time"
     );
+}
+
+#[test]
+fn a_tick_before_the_hello_is_refused() {
+    let mut server = Server::new(Counter::default(), "test".to_owned());
+    let mut connection = Connection::default();
+
+    assert_eq!(
+        kind(server.answer(&mut connection, &tick(0))),
+        Kind::Error,
+        "the arbiter was never told which body the values belong to"
+    );
+    assert!(server.arbiter().opened.is_none());
+}
+
+#[test]
+fn the_arbiter_is_opened_with_the_bodys_rig() {
+    let mut server = Server::new(Counter::default(), "test".to_owned());
+    let mut connection = Connection::default();
+    let body = Rig::new("forward", 7);
+
+    assert_eq!(
+        kind(server.answer(&mut connection, &hello_for(body.clone()))),
+        Kind::Hello
+    );
+    assert_eq!(server.arbiter().opened.as_ref(), Some(&body));
+}
+
+#[test]
+fn a_second_hello_for_another_body_is_refused() {
+    let mut server = Server::new(Counter::default(), "test".to_owned());
+    let mut connection = Connection::default();
+
+    let first = Rig::new("bumps", 0);
+    let second = Rig::new("hits", 0);
+
+    assert_eq!(
+        kind(server.answer(&mut connection, &hello_for(first.clone()))),
+        Kind::Hello
+    );
+    assert_eq!(
+        kind(server.answer(&mut connection, &hello_for(second))),
+        Kind::Error,
+        "one arbiter serves one body"
+    );
+    assert_eq!(server.arbiter().opened.as_ref(), Some(&first));
 }

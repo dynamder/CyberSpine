@@ -220,6 +220,10 @@ impl<T: Transport> core::fmt::Debug for RemoteBody<T> {
 }
 
 impl<T: Transport> Backend for RemoteBody<T> {
+    fn rig(&self) -> &Rig {
+        &self.rig
+    }
+
     fn fingerprint(&self) -> BoundFingerprint {
         self.fingerprint
     }

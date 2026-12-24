@@ -134,6 +134,10 @@ impl PanicOnce {
 }
 
 impl Backend for PanicOnce {
+    fn rig(&self) -> &cyberspine_rig::Rig {
+        self.inner.rig()
+    }
+
     fn fingerprint(&self) -> BoundFingerprint {
         self.inner.fingerprint()
     }

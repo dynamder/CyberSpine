@@ -59,6 +59,15 @@ of them share is the library `cyberspine-runtime`.
 cyinea -a action.csa
 cyinevm -i action.csp --var target=sword --ticks 120 --unpaced --trace > trace.tsv
 cyinevm -i idle.csp -i walk.csp --ticks 300   # several images, one session
+cyinevm -i action.csp --ticks 120 --unpaced --record run.jsonl  # the run's input tape
+cyinevm -i action.csp --replay-run run.jsonl --trace            # the run again, no body
+```
+
+A run's tape is the two things only the outside world provides: the sensor reading of every tick
+and every applied ruling. `--replay-run` feeds them back into a mock body, so the trajectory can be
+reproduced (and observed with `--trace` / `--json` / `--report`) without the body at all. It is an
+exact replay: the image must be the one the run was recorded with. See
+[`docs/record.md`](docs/record.md).
 ```
 
 `cyinevm` without `--backend` uses the built-in dummy body and prints a warning.

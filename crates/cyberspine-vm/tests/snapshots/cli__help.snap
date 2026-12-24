@@ -25,6 +25,12 @@ Options:
       --decisions <PATH>
           Record every applied ruling as JSON Lines
 
+      --record <PATH>
+          Write the run tape (the sensors and rulings an exact replay needs)
+
+      --replay-run <PATH>
+          Replay a run from its tape: same images, no body
+
       --on-interrupt <ON_INTERRUPT>
           What the arbiter falls back to when it cannot decide (`stop` or `continue`)
           

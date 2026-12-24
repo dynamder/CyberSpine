@@ -9,7 +9,7 @@
 use std::time::Duration;
 
 use cyberspine_arbiter::{
-    Arbiter, Batch, Completion, InstanceId, InterruptEvent, RpcArbiter, TicketId, rpc,
+    Arbiter, Batch, Completion, InstanceId, InterruptEvent, Rig, RpcArbiter, Sensors, TicketId, rpc,
 };
 use cyberspine_arbiter_fixture::Scripted;
 
@@ -25,6 +25,7 @@ fn event() -> InterruptEvent {
         instances: Vec::new(),
         actions: Vec::new(),
         image_hash: [0; 32],
+        sensors: Sensors::default(),
     }
 }
 
@@ -53,8 +54,12 @@ fn two_rounds_cross_a_socket() {
     )
     .expect("the listener binds");
 
-    let mut arbiter = rpc::connect_with_timeout(&address.to_string(), Duration::from_secs(2))
-        .expect("the arbiter connects");
+    let mut arbiter = rpc::connect_with_timeout(
+        &address.to_string(),
+        Duration::from_secs(2),
+        &Rig::new("test", 0),
+    )
+    .expect("the arbiter connects");
 
     arbiter.deliver(event());
 
@@ -80,8 +85,9 @@ fn two_rounds_cross_a_socket() {
 
 #[test]
 fn a_missing_arbiter_names_the_address_it_could_not_reach() {
-    let error = rpc::connect_with_timeout("127.0.0.1:1", Duration::from_secs(2))
-        .expect_err("nothing listens there");
+    let error =
+        rpc::connect_with_timeout("127.0.0.1:1", Duration::from_secs(2), &Rig::new("test", 0))
+            .expect_err("nothing listens there");
 
     assert!(error.to_string().contains("127.0.0.1:1"), "{error}");
 }
@@ -101,8 +107,12 @@ fn a_silent_connection_does_not_block_the_next_host() {
     let silent = std::net::TcpStream::connect(address).expect("the raw connection lands");
     std::thread::sleep(Duration::from_millis(50));
 
-    let mut arbiter = rpc::connect_with_timeout(&address.to_string(), Duration::from_secs(2))
-        .expect("a second host is served while the first is silent");
+    let mut arbiter = rpc::connect_with_timeout(
+        &address.to_string(),
+        Duration::from_secs(2),
+        &Rig::new("test", 0),
+    )
+    .expect("a second host is served while the first is silent");
     arbiter.deliver(event());
 
     let batch = next_batch(&mut arbiter, 0);
@@ -122,8 +132,12 @@ fn a_second_host_is_served_while_the_first_is_connected() {
     )
     .expect("the listener binds");
 
-    let mut first = rpc::connect_with_timeout(&address.to_string(), Duration::from_secs(2))
-        .expect("the first host connects");
+    let mut first = rpc::connect_with_timeout(
+        &address.to_string(),
+        Duration::from_secs(2),
+        &Rig::new("test", 0),
+    )
+    .expect("the first host connects");
     first.deliver(event());
 
     // The fixture answers in two rounds. Drain both before the second host
@@ -142,8 +156,12 @@ fn a_second_host_is_served_while_the_first_is_connected() {
         Completion::Finished
     ));
 
-    let mut second = rpc::connect_with_timeout(&address.to_string(), Duration::from_secs(2))
-        .expect("a second host connects while the first is still open");
+    let mut second = rpc::connect_with_timeout(
+        &address.to_string(),
+        Duration::from_secs(2),
+        &Rig::new("test", 0),
+    )
+    .expect("a second host connects while the first is still open");
     second.deliver(event());
     assert_eq!(next_batch(&mut second, 2).decisions.len(), 1);
 

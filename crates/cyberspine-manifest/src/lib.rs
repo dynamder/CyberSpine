@@ -22,4 +22,6 @@ pub mod manifest;
 pub use cyberspine_rig::{
     Fingerprint, Muscle, MuscleType, Name, NameError, Rig, RigError, RigTable, is_reserved,
 };
-pub use manifest::{MAX_LIST_LEN, Manifest, ManifestError, SensorKind, SensorList, from_json};
+pub use manifest::{
+    MAX_LIST_LEN, Manifest, ManifestError, SensorKind, SensorList, from_json, to_json,
+};

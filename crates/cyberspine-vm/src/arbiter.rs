@@ -1,7 +1,7 @@
 //! The arbiter a run consults: a replay, an external spec, or the builtin.
 
 use cyberspine_arbiter::{
-    Arbiter, Batch, Decision, InterruptEvent, NoticeSource, Operation, Ruling as ArbiterRuling,
+    Arbiter, Batch, Decision, InterruptEvent, NoticeSource, Operation, Rig, Ruling as ArbiterRuling,
 };
 use cyberspine_runtime::{ArbiterSlot, Replay};
 
@@ -9,7 +9,7 @@ use crate::error::Error;
 use crate::options::{OnInterrupt, Options};
 
 /// The arbiter this run will consult.
-pub(crate) fn open_arbiter(options: &Options) -> Result<ArbiterSlot, Error> {
+pub(crate) fn open_arbiter(options: &Options, rig: &Rig) -> Result<ArbiterSlot, Error> {
     if let Some(path) = &options.replay {
         let replay = Replay::load(path)?;
         let notices: Box<dyn NoticeSource> = Box::new(replay.report());
@@ -20,7 +20,7 @@ pub(crate) fn open_arbiter(options: &Options) -> Result<ArbiterSlot, Error> {
     }
     match &options.interrupt {
         Some(spec) => Ok(ArbiterSlot {
-            arbiter: spec.open()?,
+            arbiter: spec.open(rig)?,
             notices: None,
         }),
         None => Ok(ArbiterSlot {
