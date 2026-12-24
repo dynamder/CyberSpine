@@ -193,6 +193,7 @@ impl Records {
                 tick: record.tick,
                 operations: record.operations,
                 completion: record.completion,
+                director: record.director,
             })?;
         }
         Ok(())
@@ -213,4 +214,6 @@ pub struct DecisionRecord {
     pub tick: u64,
     pub operations: Vec<Operation>,
     pub completion: Completion,
+    /// Whether the director issued this ruling instead of an arbiter answering an interrupt.
+    pub director: bool,
 }

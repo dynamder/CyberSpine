@@ -29,6 +29,10 @@ pub struct Record {
     #[serde(default)]
     pub operations: Vec<Operation>,
     pub completion: Completion,
+    /// Set when the director issued this ruling rather than an arbiter answering
+    /// an interrupt; absent in older tapes and logs.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub director: bool,
 }
 
 impl Record {
@@ -38,6 +42,7 @@ impl Record {
             tick,
             operations: ruling.operations.clone(),
             completion: ruling.completion,
+            director: false,
         }
     }
 }
@@ -115,6 +120,8 @@ fn finish_writer<W: Write>(mut out: BufWriter<W>, path: &Path) -> Result<(), Log
 pub struct Replay {
     path: PathBuf,
     script: HashMap<u64, VecDeque<Record>>,
+    /// Rulings that did not answer an interrupt, in the order they were applied.
+    director: VecDeque<Record>,
     live: Vec<TicketId>,
     stats: Rc<ReplayStats>,
 }
@@ -135,13 +142,19 @@ impl Replay {
     /// Answer from rulings that were already read, as a tape's are.
     pub fn from_records(path: &Path, records: Vec<Record>) -> Self {
         let mut script: HashMap<u64, VecDeque<Record>> = HashMap::new();
+        let mut director = VecDeque::new();
         let total = records.len();
         for record in records {
-            script.entry(record.ticket).or_default().push_back(record);
+            if record.director {
+                director.push_back(record);
+            } else {
+                script.entry(record.ticket).or_default().push_back(record);
+            }
         }
         Self {
             path: path.to_path_buf(),
             script,
+            director,
             live: Vec::new(),
             stats: Rc::new(ReplayStats {
                 total,
@@ -158,6 +171,7 @@ impl Replay {
         let reader = BufReader::new(file);
 
         let mut script: HashMap<u64, VecDeque<Record>> = HashMap::new();
+        let mut director = VecDeque::new();
         let mut total = 0usize;
         for (index, line) in reader.lines().enumerate() {
             let line = line.map_err(|source| LogError::Io {
@@ -174,12 +188,17 @@ impl Replay {
                     source,
                 })?;
             total += 1;
-            script.entry(record.ticket).or_default().push_back(record);
+            if record.director {
+                director.push_back(record);
+            } else {
+                script.entry(record.ticket).or_default().push_back(record);
+            }
         }
 
         Ok(Self {
             path: path.to_path_buf(),
             script,
+            director,
             live: Vec::new(),
             stats: Rc::new(ReplayStats {
                 total,
@@ -220,6 +239,25 @@ impl Arbiter for Replay {
         let mut decisions = Vec::new();
         let mut abandoned = Vec::new();
         let mut settled = Vec::new();
+
+        // Director rulings are applied before the arbiter's batch in the tick
+        // that recorded them; releasing them first keeps that order.
+        while let Some(record) = self.director.pop_front() {
+            if record.tick > now {
+                self.director.push_front(record);
+                break;
+            }
+            self.stats.applied.set(self.stats.applied.get() + 1);
+            decisions.push(Decision {
+                ticket: crate::arbitration::director_record_ticket(record.ticket),
+                ruling: Ruling {
+                    source: "director".into(),
+                    note: Box::default(),
+                    operations: record.operations,
+                    completion: record.completion,
+                },
+            });
+        }
 
         for ticket in &self.live {
             let Some(rounds) = self.script.get_mut(&ticket.get()) else {
@@ -279,6 +317,7 @@ pub struct ReplayReport {
 
 pub const REPLAY_UNUSED: Code = Code::new("rt.replay-unused");
 pub const REPLAY_ORPHAN: Code = Code::new("rt.replay-orphan");
+pub const REPLAY_FAILED: Code = Code::new("rt.replay-failed");
 
 impl NoticeSource for ReplayReport {
     fn take_notices(&mut self) -> Vec<Notice> {
@@ -610,5 +649,74 @@ mod tests {
         assert!(notices[0].cause.help.is_some());
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    fn director_record(ticket: u64, tick: u64, action: &str) -> Record {
+        Record {
+            ticket,
+            tick,
+            operations: vec![Operation::load(action.to_owned())],
+            completion: Completion::Finished,
+            director: true,
+        }
+    }
+
+    #[test]
+    fn a_director_record_carries_its_marker_and_plain_records_stay_identical() {
+        let record = director_record(9, 4, "next.csp");
+        let json = serde_json::to_string(&record).expect("the record encodes");
+        assert_eq!(
+            json,
+            r#"{"ticket":9,"tick":4,"operations":[{"load":{"action":"next.csp"}}],"completion":"finished","director":true}"#
+        );
+        assert_eq!(
+            serde_json::from_str::<Record>(&json).expect("it reads back"),
+            record
+        );
+
+        let plain = Record::new(TicketId::new(1), 4, &ruling(Completion::Finished));
+        let plain_json = serde_json::to_string(&plain).expect("the record encodes");
+        assert!(!plain_json.contains("director"), "{plain_json}");
+        let old: Record = serde_json::from_str(
+            r#"{"ticket":1,"tick":4,"operations":[{"load":{"action":"use.csa"}}],"completion":"finished"}"#,
+        )
+        .expect("an older record still reads");
+        assert!(!old.director);
+    }
+
+    #[test]
+    fn a_replay_releases_director_records_by_tick_before_the_same_ticks_arbiter() {
+        let path = Path::new("run.jsonl");
+        let mut replay = Replay::from_records(
+            path,
+            vec![
+                director_record(crate::arbitration::DIRECTOR_TICKET | 1, 2, "next.csp"),
+                Record {
+                    ticket: 0,
+                    tick: 2,
+                    operations: vec![Operation::load("later.csp")],
+                    completion: Completion::Finished,
+                    director: false,
+                },
+            ],
+        );
+        let mut report = replay.report();
+        assert!(replay.take(1).decisions.is_empty(), "a later tick waits");
+
+        replay.deliver(event(0));
+        let batch = replay.take(2);
+        let tickets: Vec<u64> = batch
+            .decisions
+            .iter()
+            .map(|decision| decision.ticket.get())
+            .collect();
+        assert_eq!(
+            tickets,
+            vec![crate::arbitration::DIRECTOR_TICKET | 1, 0],
+            "the director ruling is released first"
+        );
+        assert_eq!(replay.unused(), 0);
+        assert_eq!(replay.orphans(), 0);
+        assert!(report.take_notices().is_empty());
     }
 }
