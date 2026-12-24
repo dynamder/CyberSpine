@@ -1,5 +1,6 @@
 //! The director channel: JSON Lines commands on stdin, responses on stdout.
 
+use std::collections::VecDeque;
 use std::io::{self, BufRead, IsTerminal, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
@@ -8,25 +9,47 @@ use std::time::Duration;
 
 use cyberspine_arbiter::Sensors;
 use cyberspine_core::exec::Status;
-use cyberspine_diag::{Code, SCHEMA};
-use cyberspine_runtime::{Backend, RigPolicy, Runtime};
+use cyberspine_diag::{Code, Coded, SCHEMA};
+use cyberspine_runtime::runtime::{DirectorCommand, DirectorError, DirectorOutcome};
+use cyberspine_runtime::{Backend, InstanceId, Params, RigPolicy, Runtime};
 use serde::Serialize;
-use serde_json::Value;
+use serde_json::{Map, Value};
+
+use crate::options::RulingSource;
 
 const RT_DIRECTOR_BAD_REQUEST: Code = Code::new("rt.director-bad-request");
 const RT_DIRECTOR_UNKNOWN_COMMAND: Code = Code::new("rt.director-unknown-command");
 const RT_DIRECTOR_READ: Code = Code::new("rt.director-read");
+const RT_DIRECTOR_UNPAIRED: Code = Code::new("rt.director-unpaired-outcome");
+const RT_DIRECTOR_REPLAYING: Code = Code::new("rt.director-replaying");
 
 const CTRL_C_POLL: Duration = Duration::from_millis(50);
 
 pub(crate) struct Director {
     commands: Receiver<Message>,
+    pending: VecDeque<Pending>,
     interactive: bool,
     closed: bool,
+    rulings: RulingSource,
+}
+
+struct Pending {
+    cmd: &'static str,
+    id: Option<Value>,
 }
 
 enum Message {
     State {
+        id: Option<Value>,
+    },
+    Switch {
+        action: Box<str>,
+        instance: Option<InstanceId>,
+        id: Option<Value>,
+    },
+    Param {
+        params: Params,
+        instance: Option<InstanceId>,
         id: Option<Value>,
     },
     Error {
@@ -38,32 +61,39 @@ enum Message {
 }
 
 impl Director {
-    pub fn spawn() -> io::Result<Self> {
+    pub fn spawn(rulings: RulingSource) -> io::Result<Self> {
         let (sender, commands) = mpsc::channel();
         thread::Builder::new()
             .name("director-stdin".into())
             .spawn(move || read_commands(&sender))?;
         Ok(Self {
             commands,
+            pending: VecDeque::new(),
             interactive: io::stdin().is_terminal(),
             closed: false,
+            rulings,
         })
     }
 
-    pub fn drain<B: Backend, P: RigPolicy>(&mut self, runtime: &Runtime<B, P>) -> io::Result<()> {
-        if self.closed {
-            return Ok(());
-        }
-        loop {
-            match self.commands.try_recv() {
-                Ok(message) => answer(runtime, message)?,
-                Err(TryRecvError::Empty) => return Ok(()),
-                Err(TryRecvError::Disconnected) => {
-                    self.closed = true;
-                    return Ok(());
-                }
+    pub fn drain<B: Backend, P: RigPolicy>(
+        &mut self,
+        runtime: &mut Runtime<B, P>,
+    ) -> io::Result<()> {
+        self.drain_until(runtime, false)
+    }
+
+    /// Answer the outcomes of rulings applied since the last call.
+    pub fn answer_outcomes<B: Backend, P: RigPolicy>(
+        &mut self,
+        runtime: &mut Runtime<B, P>,
+    ) -> io::Result<()> {
+        for outcome in runtime.take_director_outcomes() {
+            match self.pending.pop_front() {
+                Some(pending) => answer_outcome(outcome, &pending)?,
+                None => answer_unpaired(&outcome)?,
             }
         }
+        Ok(())
     }
 
     /// Answer what is already queued, then, when stdin is piped, keep
@@ -71,17 +101,21 @@ impl Director {
     /// the drain.
     pub fn finish<B: Backend, P: RigPolicy>(
         &mut self,
-        runtime: &Runtime<B, P>,
+        runtime: &mut Runtime<B, P>,
         stop: &AtomicBool,
     ) -> io::Result<()> {
-        self.drain(runtime)?;
+        self.answer_outcomes(runtime)?;
+        while let Some(pending) = self.pending.pop_front() {
+            answer_unapplied(runtime.now(), pending.cmd, pending.id.as_ref())?;
+        }
+        self.drain_until(runtime, true)?;
         if self.interactive || self.closed || stop.load(Ordering::SeqCst) {
             return Ok(());
         }
         loop {
             // Polled only so Ctrl-C can break the wait; the wait is otherwise unbounded.
             match self.commands.recv_timeout(CTRL_C_POLL) {
-                Ok(message) => answer(runtime, message)?,
+                Ok(message) => self.handle(runtime, message, true)?,
                 Err(RecvTimeoutError::Timeout) => {
                     if stop.load(Ordering::SeqCst) {
                         return Ok(());
@@ -94,17 +128,72 @@ impl Director {
             }
         }
     }
-}
 
-fn answer<B: Backend, P: RigPolicy>(runtime: &Runtime<B, P>, message: Message) -> io::Result<()> {
-    match message {
-        Message::State { id } => answer_state(runtime, id.as_ref()),
-        Message::Error {
-            cmd,
-            id,
-            code,
-            message,
-        } => answer_error(runtime, cmd.as_deref(), id.as_ref(), &code, &message),
+    fn drain_until<B: Backend, P: RigPolicy>(
+        &mut self,
+        runtime: &mut Runtime<B, P>,
+        ended: bool,
+    ) -> io::Result<()> {
+        if self.closed {
+            return Ok(());
+        }
+        loop {
+            match self.commands.try_recv() {
+                Ok(message) => self.handle(runtime, message, ended)?,
+                Err(TryRecvError::Empty) => return Ok(()),
+                Err(TryRecvError::Disconnected) => {
+                    self.closed = true;
+                    return Ok(());
+                }
+            }
+        }
+    }
+
+    fn handle<B: Backend, P: RigPolicy>(
+        &mut self,
+        runtime: &mut Runtime<B, P>,
+        message: Message,
+        ended: bool,
+    ) -> io::Result<()> {
+        match message {
+            Message::State { id } => answer_state(runtime, id.as_ref()),
+            Message::Error {
+                cmd,
+                id,
+                code,
+                message,
+            } => answer_error(runtime, cmd.as_deref(), id.as_ref(), &code, &message),
+            Message::Switch {
+                action,
+                instance,
+                id,
+            } => {
+                if self.rulings == RulingSource::Replayed {
+                    return answer_replaying(runtime.now(), "switch", id.as_ref());
+                }
+                if ended {
+                    return answer_unapplied(runtime.now(), "switch", id.as_ref());
+                }
+                runtime.direct(DirectorCommand::Switch { action, instance });
+                self.pending.push_back(Pending { cmd: "switch", id });
+                Ok(())
+            }
+            Message::Param {
+                params,
+                instance,
+                id,
+            } => {
+                if self.rulings == RulingSource::Replayed {
+                    return answer_replaying(runtime.now(), "param", id.as_ref());
+                }
+                if ended {
+                    return answer_unapplied(runtime.now(), "param", id.as_ref());
+                }
+                runtime.direct(DirectorCommand::Param { params, instance });
+                self.pending.push_back(Pending { cmd: "param", id });
+                Ok(())
+            }
+        }
     }
 }
 
@@ -178,10 +267,90 @@ fn parse(line: &str) -> Message {
     };
     match cmd.as_str() {
         "state" => Message::State { id },
+        "switch" => parse_switch(fields, id),
+        "param" => parse_param(fields, id),
         _ => {
             let message = format!("unknown command `{cmd}`");
             error_message(Some(cmd), id, RT_DIRECTOR_UNKNOWN_COMMAND, message)
         }
+    }
+}
+
+fn parse_switch(mut fields: Map<String, Value>, id: Option<Value>) -> Message {
+    let cmd = Some("switch".to_owned());
+    let action = match fields.remove("action") {
+        Some(Value::String(action)) => action.into_boxed_str(),
+        Some(_) => {
+            return error_message(
+                cmd,
+                id,
+                RT_DIRECTOR_BAD_REQUEST,
+                "`action` must be a string".into(),
+            );
+        }
+        None => return error_message(cmd, id, RT_DIRECTOR_BAD_REQUEST, "missing `action`".into()),
+    };
+    let instance = match parse_instance(fields.remove("instance")) {
+        Ok(instance) => instance,
+        Err(message) => return error_message(cmd, id, RT_DIRECTOR_BAD_REQUEST, message),
+    };
+    Message::Switch {
+        action,
+        instance,
+        id,
+    }
+}
+
+fn parse_param(mut fields: Map<String, Value>, id: Option<Value>) -> Message {
+    let cmd = Some("param".to_owned());
+    let params = match fields.remove("params") {
+        Some(Value::Object(params)) => params,
+        Some(_) => {
+            return error_message(
+                cmd,
+                id,
+                RT_DIRECTOR_BAD_REQUEST,
+                "`params` must be an object".into(),
+            );
+        }
+        None => return error_message(cmd, id, RT_DIRECTOR_BAD_REQUEST, "missing `params`".into()),
+    };
+    let mut bindings = Params::default();
+    for (name, value) in params {
+        let text = match value {
+            Value::String(text) => text,
+            Value::Number(number) => number.to_string(),
+            Value::Bool(flag) => flag.to_string(),
+            _ => {
+                return error_message(
+                    cmd,
+                    id,
+                    RT_DIRECTOR_BAD_REQUEST,
+                    format!("`{name}` must be a string, number or boolean"),
+                );
+            }
+        };
+        bindings.insert(name, text);
+    }
+    let instance = match parse_instance(fields.remove("instance")) {
+        Ok(instance) => instance,
+        Err(message) => return error_message(cmd, id, RT_DIRECTOR_BAD_REQUEST, message),
+    };
+    Message::Param {
+        params: bindings,
+        instance,
+        id,
+    }
+}
+
+fn parse_instance(value: Option<Value>) -> Result<Option<InstanceId>, String> {
+    match value {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Number(number)) => number
+            .as_u64()
+            .map(|raw| Some(InstanceId::new(raw)))
+            .ok_or_else(|| "`instance` must be a non-negative integer".into()),
+        Some(_) => Err("`instance` must be a non-negative integer".into()),
     }
 }
 
@@ -232,6 +401,20 @@ struct Variables<'a> {
 }
 
 #[derive(Serialize)]
+struct RulingResponse<'a> {
+    schema: u32,
+    kind: &'static str,
+    cmd: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    id: Option<&'a Value>,
+    ok: bool,
+    tick: u64,
+    ticket: u64,
+    action: &'a str,
+    instance: u64,
+}
+
+#[derive(Serialize)]
 struct ErrorResponse<'a> {
     schema: u32,
     kind: &'static str,
@@ -274,17 +457,92 @@ fn answer_error<B: Backend, P: RigPolicy>(
     code: &Code,
     message: &str,
 ) -> io::Result<()> {
+    answer_failure(cmd, id, runtime.now(), code.as_str(), message)
+}
+
+fn answer_unapplied(tick: u64, cmd: &str, id: Option<&Value>) -> io::Result<()> {
+    let error = DirectorError::Unapplied;
+    answer_failure(
+        Some(cmd),
+        id,
+        tick,
+        error.code().as_str(),
+        &error.to_string(),
+    )
+}
+
+fn answer_replaying(tick: u64, cmd: &str, id: Option<&Value>) -> io::Result<()> {
+    let message = format!(
+        "this run is replaying recorded rulings; a live {cmd} would apply twice with the recording, so it is refused"
+    );
+    answer_failure(
+        Some(cmd),
+        id,
+        tick,
+        RT_DIRECTOR_REPLAYING.as_str(),
+        &message,
+    )
+}
+
+fn answer_outcome(outcome: DirectorOutcome, pending: &Pending) -> io::Result<()> {
+    match outcome {
+        DirectorOutcome::Applied {
+            tick,
+            ticket,
+            action,
+            instance,
+        } => {
+            let response = RulingResponse {
+                schema: SCHEMA,
+                kind: "director",
+                cmd: pending.cmd,
+                id: pending.id.as_ref(),
+                ok: true,
+                tick,
+                ticket: ticket.get(),
+                action: &action,
+                instance: instance.get(),
+            };
+            write_line(&response)
+        }
+        DirectorOutcome::Failed { tick, error } => answer_failure(
+            Some(pending.cmd),
+            pending.id.as_ref(),
+            tick,
+            error.code().as_str(),
+            &error.to_string(),
+        ),
+    }
+}
+
+fn answer_unpaired(outcome: &DirectorOutcome) -> io::Result<()> {
+    let tick = match outcome {
+        DirectorOutcome::Applied { tick, .. } | DirectorOutcome::Failed { tick, .. } => *tick,
+    };
+    answer_failure(
+        None,
+        None,
+        tick,
+        RT_DIRECTOR_UNPAIRED.as_str(),
+        "a director outcome arrived without a queued command",
+    )
+}
+
+fn answer_failure(
+    cmd: Option<&str>,
+    id: Option<&Value>,
+    tick: u64,
+    code: &str,
+    message: &str,
+) -> io::Result<()> {
     let response = ErrorResponse {
         schema: SCHEMA,
         kind: "director",
         cmd,
         id,
         ok: false,
-        tick: runtime.now(),
-        error: ErrorBody {
-            code: code.as_str(),
-            message,
-        },
+        tick,
+        error: ErrorBody { code, message },
     };
     write_line(&response)
 }

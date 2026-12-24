@@ -68,6 +68,23 @@ pub struct Options {
     pub params: Params,
 }
 
+/// Whether a run settles its own rulings or replays recorded ones.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RulingSource {
+    Live,
+    Replayed,
+}
+
+impl Options {
+    pub fn ruling_source(&self) -> RulingSource {
+        if self.replay.is_some() || self.replay_run.is_some() {
+            RulingSource::Replayed
+        } else {
+            RulingSource::Live
+        }
+    }
+}
+
 /// A build capability an external backend or arbiter needs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Feature {

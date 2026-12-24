@@ -28,7 +28,7 @@ pub(crate) fn drive<B: Backend, P: RigPolicy>(
 
     let mut director = if options.director {
         runtime.set_sensor_retention(true);
-        Some(Director::spawn().map_err(Error::DirectorStart)?)
+        Some(Director::spawn(options.ruling_source()).map_err(Error::DirectorStart)?)
     } else {
         None
     };
@@ -64,6 +64,7 @@ fn run_mode<B: Backend, P: RigPolicy>(
                 if !observe(runtime, trace.as_mut(), reports, on_event)? {
                     return Ok(Ending::Stopped);
                 }
+                answer(director, runtime)?;
             }
             Ok(Ending::Budget)
         }
@@ -81,6 +82,7 @@ fn run_mode<B: Backend, P: RigPolicy>(
                 if !observe(runtime, trace.as_mut(), reports, on_event)? {
                     return Ok(Ending::Stopped);
                 }
+                answer(director, runtime)?;
             }
             Ok(Ending::Budget)
         }
@@ -99,6 +101,7 @@ fn run_mode<B: Backend, P: RigPolicy>(
                 if !observe(runtime, trace.as_mut(), reports, on_event)? {
                     return Ok(Ending::Stopped);
                 }
+                answer(director, runtime)?;
                 if mode == Stop::UntilHalt && runtime.is_idle() {
                     return Ok(Ending::Halted);
                 }
@@ -109,10 +112,22 @@ fn run_mode<B: Backend, P: RigPolicy>(
 
 fn service<B: Backend, P: RigPolicy>(
     director: &mut Option<Director>,
-    runtime: &Runtime<B, P>,
+    runtime: &mut Runtime<B, P>,
 ) -> Result<(), Error> {
     match director {
         Some(director) => director.drain(runtime).map_err(Error::DirectorWrite),
+        None => Ok(()),
+    }
+}
+
+fn answer<B: Backend, P: RigPolicy>(
+    director: &mut Option<Director>,
+    runtime: &mut Runtime<B, P>,
+) -> Result<(), Error> {
+    match director {
+        Some(director) => director
+            .answer_outcomes(runtime)
+            .map_err(Error::DirectorWrite),
         None => Ok(()),
     }
 }
