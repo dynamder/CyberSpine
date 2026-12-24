@@ -28,10 +28,28 @@ pub enum OnInterrupt {
     Continue,
 }
 
+/// Where the per-tick TSV goes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TraceOutput {
+    Off,
+    Stdout,
+    File(PathBuf),
+}
+
+impl TraceOutput {
+    pub fn file(&self) -> Option<&std::path::Path> {
+        match self {
+            Self::File(path) => Some(path),
+            Self::Off | Self::Stdout => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Options {
     pub mode: RunMode,
-    pub trace: bool,
+    pub trace: TraceOutput,
+    pub director: bool,
     pub quiet: bool,
     pub on_interrupt: OnInterrupt,
     /// An external arbiter; `None` selects the built-in single-round one.

@@ -10,6 +10,7 @@
 
 mod arbiter;
 pub mod cli;
+mod director;
 mod drive;
 mod error;
 pub mod linked;
@@ -23,5 +24,5 @@ pub use cli::{Args, ReportFormat};
 pub use cyberspine_core::binfmt::load::VerifiedImage;
 pub use error::Error;
 pub use linked::{LinkedBody, Notice, Official};
-pub use options::{Feature, OnInterrupt, Options, RunMode, Stop};
+pub use options::{Feature, OnInterrupt, Options, RunMode, Stop, TraceOutput};
 pub use run::{run_external, run_linked};

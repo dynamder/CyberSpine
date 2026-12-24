@@ -1,41 +1,58 @@
+use std::fs::File;
 use std::io::{self, Write};
+use std::path::Path;
 
 use cyberspine_runtime::{MuscleCommand, Scheduler, TickRef};
 
-/// One line per tick on stdout, in the image's muscle order.
+/// One line per tick, in the image's muscle order.
 pub struct Trace {
     names: Vec<String>,
     next: u64,
     dropped: u64,
     broken: bool,
+    sink: Sink,
+}
+
+enum Sink {
+    Stdout,
+    File(File),
 }
 
 impl Trace {
-    pub fn new(names: &[String]) -> Self {
+    pub fn stdout(names: &[String]) -> Self {
+        Self::new(names, Sink::Stdout)
+    }
+
+    pub fn file(path: &Path, names: &[String]) -> io::Result<Self> {
+        Ok(Self::new(names, Sink::File(File::create(path)?)))
+    }
+
+    fn new(names: &[String], sink: Sink) -> Self {
         Self {
             names: names.to_vec(),
             next: 0,
             dropped: 0,
             broken: false,
+            sink,
         }
     }
 
     pub fn header(&mut self) -> io::Result<()> {
-        let mut out = io::stdout().lock();
-        if let Err(error) = write_header(&mut out, &self.names) {
-            return self.fail(error);
+        let line = header_line(&self.names);
+        match self.write_line(&line) {
+            Ok(()) => Ok(()),
+            Err(error) => self.fail(error),
         }
-        Ok(())
     }
 
     pub fn drain(&mut self, scheduler: &Scheduler) -> io::Result<()> {
-        let mut out = io::stdout().lock();
         for tick in scheduler.trace() {
             if tick.now < self.next {
                 continue;
             }
             self.next = tick.now.saturating_add(1);
-            if let Err(error) = write_row(&mut out, &tick) {
+            let line = row_line(&tick);
+            if let Err(error) = self.write_line(&line) {
                 return self.fail(error);
             }
         }
@@ -52,6 +69,16 @@ impl Trace {
         self.broken
     }
 
+    fn write_line(&mut self, line: &str) -> io::Result<()> {
+        match &mut self.sink {
+            Sink::Stdout => {
+                let mut out = io::stdout().lock();
+                out.write_all(line.as_bytes())
+            }
+            Sink::File(file) => file.write_all(line.as_bytes()),
+        }
+    }
+
     fn fail(&mut self, error: io::Error) -> io::Result<()> {
         if error.kind() == io::ErrorKind::BrokenPipe {
             self.broken = true;
@@ -62,25 +89,37 @@ impl Trace {
     }
 }
 
-fn write_header(out: &mut impl Write, names: &[String]) -> io::Result<()> {
-    write!(out, "tick")?;
+fn header_line(names: &[String]) -> String {
+    let mut line = String::from("tick");
     for name in names {
-        write!(out, "\t{name}")?;
+        line.push('\t');
+        line.push_str(name);
     }
-    writeln!(out)
+    line.push('\n');
+    line
 }
 
-fn write_row(out: &mut impl Write, tick: &TickRef<'_>) -> io::Result<()> {
-    write!(out, "{}", tick.now)?;
+fn row_line(tick: &TickRef<'_>) -> String {
+    use std::fmt::Write as _;
+
+    let mut line = tick.now.to_string();
     for command in tick.commands {
+        line.push('\t');
         match command {
-            Some(MuscleCommand::F32(value)) => write!(out, "\t{value}")?,
-            Some(MuscleCommand::I32(value)) => write!(out, "\t{value}")?,
+            Some(MuscleCommand::F32(value)) => {
+                let _ = write!(line, "{value}");
+            }
+            Some(MuscleCommand::I32(value)) => {
+                let _ = write!(line, "{value}");
+            }
             // `{:?}` for a string is quoted and escaped, which is the closest
             // thing to a JSON value a TSV column can hold.
-            Some(MuscleCommand::Str(value)) => write!(out, "\t{value:?}")?,
-            None => write!(out, "\t-")?,
+            Some(MuscleCommand::Str(value)) => {
+                let _ = write!(line, "{value:?}");
+            }
+            None => line.push('-'),
         }
     }
-    writeln!(out)
+    line.push('\n');
+    line
 }

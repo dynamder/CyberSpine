@@ -9,7 +9,7 @@ use cyberspine_runtime::{
 use crate::arbiter::open_arbiter;
 use crate::drive::drive;
 use crate::error::Error;
-use crate::options::Options;
+use crate::options::{Options, TraceOutput};
 use crate::trace::Trace;
 
 /// Drive the VM, then describe what happened.
@@ -126,9 +126,12 @@ pub(crate) fn run_loop<B: Backend, P: RigPolicy>(
         );
     }
 
-    let mut trace = options
-        .trace
-        .then(|| Trace::new(runtime.records().loads().names()));
+    let names = runtime.records().loads().names();
+    let mut trace = match &options.trace {
+        TraceOutput::Off => None,
+        TraceOutput::Stdout => Some(Trace::stdout(names)),
+        TraceOutput::File(path) => Some(Trace::file(path, names)?),
+    };
     if let Some(trace) = trace.as_mut() {
         trace.header()?;
         runtime.set_trace_capacity(64);

@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use cyberspine_diag::{Anchor, Diagnostic, Site};
 use cyberspine_runtime::{Backend, Report, RigPolicy, Runtime};
 
+use crate::director::Director;
 use crate::error::Error;
 use crate::options::{Options, RunMode, Stop};
 use crate::session::Ending;
@@ -25,12 +26,40 @@ pub(crate) fn drive<B: Backend, P: RigPolicy>(
         move || stop.store(true, Ordering::SeqCst)
     })?;
 
+    let mut director = if options.director {
+        runtime.set_sensor_retention(true);
+        Some(Director::spawn().map_err(Error::DirectorStart)?)
+    } else {
+        None
+    };
+
+    let result = run_mode(runtime, options, trace, on_event, &stop, &mut director);
+    let answered = match director.as_mut() {
+        Some(director) => director.finish(runtime, &stop),
+        None => Ok(()),
+    }
+    .map_err(Error::DirectorWrite);
+    match result {
+        Err(error) => Err(error),
+        Ok(ending) => answered.map(|()| ending),
+    }
+}
+
+fn run_mode<B: Backend, P: RigPolicy>(
+    runtime: &mut Runtime<B, P>,
+    options: &Options,
+    trace: &mut Option<Trace>,
+    on_event: &mut dyn FnMut(&Report),
+    stop: &AtomicBool,
+    director: &mut Option<Director>,
+) -> Result<Ending, Error> {
     match options.mode {
         RunMode::UnpacedTicks(ticks) => {
             for _ in 0..ticks {
-                if interrupted(&stop) {
+                if interrupted(stop) {
                     return Ok(Ending::Stopped);
                 }
+                service(director, runtime)?;
                 let reports = runtime.tick()?;
                 if !observe(runtime, trace.as_mut(), reports, on_event)? {
                     return Ok(Ending::Stopped);
@@ -42,9 +71,10 @@ pub(crate) fn drive<B: Backend, P: RigPolicy>(
             let frame = Duration::from_secs_f32(runtime.dt());
             let mut deadline = Instant::now();
             for _ in 0..ticks {
-                if interrupted(&stop) {
+                if interrupted(stop) {
                     return Ok(Ending::Stopped);
                 }
+                service(director, runtime)?;
                 deadline += frame;
                 sleep_until(deadline);
                 let reports = runtime.tick()?;
@@ -58,9 +88,10 @@ pub(crate) fn drive<B: Backend, P: RigPolicy>(
             let frame = Duration::from_secs_f32(runtime.dt());
             let mut last = Instant::now();
             loop {
-                if interrupted(&stop) {
+                if interrupted(stop) {
                     return Ok(Ending::Stopped);
                 }
+                service(director, runtime)?;
                 thread::sleep(frame);
                 let elapsed = last.elapsed().as_secs_f64();
                 last = Instant::now();
@@ -73,6 +104,16 @@ pub(crate) fn drive<B: Backend, P: RigPolicy>(
                 }
             }
         }
+    }
+}
+
+fn service<B: Backend, P: RigPolicy>(
+    director: &mut Option<Director>,
+    runtime: &Runtime<B, P>,
+) -> Result<(), Error> {
+    match director {
+        Some(director) => director.drain(runtime).map_err(Error::DirectorWrite),
+        None => Ok(()),
     }
 }
 

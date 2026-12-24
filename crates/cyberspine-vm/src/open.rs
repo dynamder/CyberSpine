@@ -20,17 +20,23 @@ pub(crate) fn guard_outputs(
     options: &Options,
     body: Option<&BackendSpec>,
 ) -> Result<(), Error> {
-    let outputs: Vec<&Path> = [options.decisions.as_deref(), options.record.as_deref()]
-        .into_iter()
-        .flatten()
-        .collect();
-    if let [first, second, ..] = outputs.as_slice()
-        && same_file(first, second)
-    {
-        return Err(Error::OutputConflict {
-            first: first.to_path_buf(),
-            second: second.to_path_buf(),
-        });
+    let outputs: Vec<&Path> = [
+        options.decisions.as_deref(),
+        options.record.as_deref(),
+        options.trace.file(),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    for (index, first) in outputs.iter().enumerate() {
+        for second in &outputs[index + 1..] {
+            if same_file(first, second) {
+                return Err(Error::OutputConflict {
+                    first: first.to_path_buf(),
+                    second: second.to_path_buf(),
+                });
+            }
+        }
     }
 
     let inputs = paths
