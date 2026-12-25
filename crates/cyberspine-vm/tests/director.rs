@@ -413,7 +413,10 @@ fn state_answers_with_the_run_snapshot() {
     assert_eq!(sensors["i"].as_array().map(Vec::len), Some(1));
     assert_eq!(sensors["muscles_f"].as_array().map(Vec::len), Some(2));
     assert_eq!(sensors["muscles_i"].as_array().map(Vec::len), Some(0));
-    assert_no_keys(response, &["paused", "ended", "outcome"]);
+
+    assert_eq!(response["state"]["paused"], false);
+    assert_eq!(response["state"]["ended"], false);
+    assert!(response["state"]["outcome"].is_null());
 }
 
 #[test]
@@ -732,25 +735,6 @@ fn exchange(run: &mut Interactive, command: &str, what: &str) -> Value {
     serde_json::from_str(&line).unwrap_or_else(|_| panic!("non-JSON stdout line: {line}"))
 }
 
-fn assert_no_keys(value: &Value, keys: &[&str]) {
-    match value {
-        Value::Object(map) => {
-            for key in keys {
-                assert!(!map.contains_key(*key), "unexpected `{key}` in {value}");
-            }
-            for child in map.values() {
-                assert_no_keys(child, keys);
-            }
-        }
-        Value::Array(items) => {
-            for item in items {
-                assert_no_keys(item, keys);
-            }
-        }
-        _ => {}
-    }
-}
-
 #[test]
 fn zero_ticks_answers_the_queued_state() {
     let dir = scratch("zero-ticks");
@@ -892,6 +876,9 @@ fn a_faulted_run_answers_a_queued_state() {
     assert_eq!(response["id"], "after-fault");
     assert_eq!(response["tick"], 1);
     assert_eq!(response["state"]["tick"], 1);
+    assert_eq!(response["state"]["paused"], false);
+    assert_eq!(response["state"]["ended"], true);
+    assert_eq!(response["state"]["outcome"], "faulted");
 }
 
 #[test]
@@ -2142,6 +2129,1313 @@ fn a_decision_log_replay_with_the_director_refuses_live_switch_and_param() {
         fs::read_to_string(&with_trace).expect("the replay trace writes"),
         fs::read_to_string(&baseline_trace).expect("the baseline trace writes"),
         "the replayed trajectory is unchanged by the attached director"
+    );
+    assert_eq!(
+        stderr(&with_director),
+        stderr(&baseline),
+        "the replay diagnostics match"
+    );
+}
+
+const HALT: &str = "\
+.layer 10
+.clock hz = 50
+.fuel 4096
+.max_wait 600.0
+
+.text
+    HALT
+";
+
+#[test]
+fn pause_freezes_the_tick_and_matches_an_unpaused_prefix() {
+    let dir = scratch("pause-prefix");
+    let image = write_image(&dir);
+    let trace = dir.join("paused.tsv");
+
+    let mut run = Interactive::spawn(&[
+        OsStr::new("-i"),
+        image.as_os_str(),
+        OsStr::new("--director"),
+        OsStr::new("--ticks"),
+        OsStr::new("20"),
+        OsStr::new("--trace-file"),
+        trace.as_os_str(),
+    ]);
+
+    let pause = exchange(
+        &mut run,
+        "{\"cmd\":\"pause\",\"id\":\"p\"}\n",
+        "the pause response",
+    );
+    assert_eq!(pause["ok"], true, "{pause}");
+    assert_eq!(pause["cmd"], "pause", "{pause}");
+    assert_eq!(pause["id"], "p", "{pause}");
+    assert_eq!(pause["paused"], true, "{pause}");
+    let tick = pause["tick"].as_u64().expect("a tick");
+
+    let state = exchange(
+        &mut run,
+        "{\"cmd\":\"state\",\"id\":\"s1\"}\n",
+        "the paused state",
+    );
+    assert_eq!(state["ok"], true, "{state}");
+    assert_eq!(state["tick"], tick, "{state}");
+    assert_eq!(state["state"]["tick"], tick, "{state}");
+    assert_eq!(state["state"]["paused"], true, "{state}");
+    assert_eq!(state["state"]["ended"], false, "{state}");
+    assert!(state["state"]["outcome"].is_null(), "{state}");
+
+    let frozen = fs::read(&trace).expect("the trace reads");
+    let baseline_trace = dir.join("prefix.tsv");
+    let tick_arg = tick.to_string();
+    let baseline = run_with_input(
+        &[
+            OsStr::new("-i"),
+            image.as_os_str(),
+            OsStr::new("--ticks"),
+            OsStr::new(&tick_arg),
+            OsStr::new("--unpaced"),
+            OsStr::new("--trace-file"),
+            baseline_trace.as_os_str(),
+        ],
+        "",
+    );
+    assert!(baseline.status.success(), "stderr: {}", stderr(&baseline));
+    assert_eq!(
+        frozen,
+        fs::read(&baseline_trace).expect("the baseline trace reads"),
+        "the paused prefix is the same trajectory"
+    );
+
+    thread::sleep(Duration::from_millis(120));
+    let later = exchange(
+        &mut run,
+        "{\"cmd\":\"state\",\"id\":\"s2\"}\n",
+        "the state after waiting while paused",
+    );
+    assert_eq!(later["tick"], tick, "{later}");
+    assert_eq!(later["state"]["paused"], true, "{later}");
+    assert_eq!(
+        fs::read(&trace).expect("the trace still reads"),
+        frozen,
+        "no trace row is written while paused"
+    );
+
+    let resumed = exchange(
+        &mut run,
+        "{\"cmd\":\"resume\",\"id\":\"r\"}\n",
+        "the resume response",
+    );
+    assert_eq!(resumed["ok"], true, "{resumed}");
+    assert_eq!(resumed["paused"], false, "{resumed}");
+    run.close_stdin();
+    let output = run.finish();
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+}
+
+#[test]
+fn resume_after_a_real_pause_keeps_the_trace_without_catch_up() {
+    let dir = scratch("pause-resume");
+    let image = write_image(&dir);
+    let trace = dir.join("recorded.tsv");
+
+    let mut run = Interactive::spawn(&[
+        OsStr::new("-i"),
+        image.as_os_str(),
+        OsStr::new("--director"),
+        OsStr::new("--ticks"),
+        OsStr::new("10"),
+        OsStr::new("--trace-file"),
+        trace.as_os_str(),
+    ]);
+
+    let pause = exchange(
+        &mut run,
+        "{\"cmd\":\"pause\",\"id\":\"p\"}\n",
+        "the pause response",
+    );
+    assert_eq!(pause["ok"], true, "{pause}");
+    assert_eq!(pause["paused"], true, "{pause}");
+    let paused_tick = pause["tick"].as_u64().expect("a tick");
+    assert!(paused_tick < 5, "the pause lands early: {paused_tick}");
+
+    thread::sleep(Duration::from_millis(400));
+    let resumed_at = Instant::now();
+    let resumed = exchange(
+        &mut run,
+        "{\"cmd\":\"resume\",\"id\":\"r\"}\n",
+        "the resume response",
+    );
+    assert_eq!(resumed["ok"], true, "{resumed}");
+    assert_eq!(resumed["paused"], false, "{resumed}");
+    assert_eq!(
+        resumed["tick"], paused_tick,
+        "resume does not tick: {resumed}"
+    );
+    run.close_stdin();
+    let output = run.finish();
+    let resumed_for = resumed_at.elapsed();
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+
+    let remaining = 10 - paused_tick;
+    assert!(
+        resumed_for >= Duration::from_millis(remaining * 10),
+        "the remaining {remaining} ticks were paced, not caught up: {resumed_for:?}"
+    );
+
+    let baseline_trace = dir.join("baseline.tsv");
+    let baseline = run_with_input(
+        &[
+            OsStr::new("-i"),
+            image.as_os_str(),
+            OsStr::new("--ticks"),
+            OsStr::new("10"),
+            OsStr::new("--unpaced"),
+            OsStr::new("--trace-file"),
+            baseline_trace.as_os_str(),
+        ],
+        "",
+    );
+    assert!(baseline.status.success(), "stderr: {}", stderr(&baseline));
+    assert_eq!(
+        fs::read(&trace).expect("the trace reads"),
+        fs::read(&baseline_trace).expect("the baseline trace reads"),
+        "the resumed run is the same trajectory"
+    );
+}
+
+#[test]
+fn resume_in_an_endless_run_does_not_catch_up_the_pause() {
+    let dir = scratch("pause-endless");
+    let image = write_image_named(&dir, "spin.csp", SPIN);
+
+    let mut run = Interactive::spawn(&[
+        OsStr::new("-i"),
+        image.as_os_str(),
+        OsStr::new("--director"),
+    ]);
+    let pause = exchange(
+        &mut run,
+        "{\"cmd\":\"pause\",\"id\":\"p\"}\n",
+        "the pause response",
+    );
+    assert_eq!(pause["ok"], true, "{pause}");
+    let paused_tick = pause["tick"].as_u64().expect("a tick");
+
+    thread::sleep(Duration::from_millis(400));
+    let resumed_at = Instant::now();
+    let resumed = exchange(
+        &mut run,
+        "{\"cmd\":\"resume\",\"id\":\"r\"}\n",
+        "the resume response",
+    );
+    assert_eq!(resumed["ok"], true, "{resumed}");
+    assert_eq!(resumed["tick"], paused_tick, "{resumed}");
+
+    loop {
+        let state = exchange(
+            &mut run,
+            "{\"cmd\":\"state\",\"id\":\"s\"}\n",
+            "the resumed state",
+        );
+        let tick = state["state"]["tick"].as_u64().expect("a tick");
+        if tick >= paused_tick + 5 {
+            break;
+        }
+        assert!(
+            resumed_at.elapsed() < Duration::from_secs(5),
+            "the endless run did not advance: {state}"
+        );
+        thread::sleep(Duration::from_millis(5));
+    }
+    assert!(
+        resumed_at.elapsed() >= Duration::from_millis(60),
+        "five ticks were paced, not caught up: {:?}",
+        resumed_at.elapsed()
+    );
+
+    interrupt(&run.child);
+    let output = run.finish();
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
+}
+
+#[test]
+fn a_switch_sent_while_paused_waits_for_the_first_resumed_tick() {
+    let dir = scratch("pause-switch");
+    let image = write_image(&dir);
+    write_image_named(&dir, "other.csp", OTHER);
+    let trace = dir.join("paused.tsv");
+
+    let mut run = Interactive::spawn(&[
+        OsStr::new("-i"),
+        image.as_os_str(),
+        OsStr::new("--actions"),
+        dir.as_os_str(),
+        OsStr::new("--director"),
+        OsStr::new("--ticks"),
+        OsStr::new("12"),
+        OsStr::new("--trace-file"),
+        trace.as_os_str(),
+    ]);
+
+    let pause = exchange(
+        &mut run,
+        "{\"cmd\":\"pause\",\"id\":\"p\"}\n",
+        "the pause response",
+    );
+    assert_eq!(pause["ok"], true, "{pause}");
+    let paused_tick = pause["tick"].as_u64().expect("a tick");
+    assert!(paused_tick < 5, "the pause lands early: {paused_tick}");
+
+    run.send("{\"cmd\":\"switch\",\"action\":\"other.csp\",\"id\":\"sw\"}\n");
+    let state = exchange(
+        &mut run,
+        "{\"cmd\":\"state\",\"id\":\"s1\"}\n",
+        "the paused state",
+    );
+    assert_eq!(state["ok"], true, "{state}");
+    assert_eq!(state["cmd"], "state", "{state}");
+    assert_eq!(state["state"]["paused"], true, "{state}");
+    assert_eq!(state["state"]["tick"], paused_tick, "{state}");
+    let instances = state["state"]["instances"].as_array().expect("instances");
+    assert_eq!(instances.len(), 1, "the switch is still queued: {state}");
+    assert_eq!(instances[0]["id"], 0, "{state}");
+    assert_eq!(
+        instances[0]["action"],
+        image.display().to_string(),
+        "{state}"
+    );
+    assert!(
+        !run.seen
+            .iter()
+            .any(|line| line.contains("\"cmd\":\"switch\"")),
+        "no switch response while paused: {:?}",
+        run.seen
+    );
+
+    let resumed = exchange(
+        &mut run,
+        "{\"cmd\":\"resume\",\"id\":\"r\"}\n",
+        "the resume response",
+    );
+    assert_eq!(resumed["ok"], true, "{resumed}");
+    assert_eq!(resumed["paused"], false, "{resumed}");
+    assert_eq!(resumed["tick"], paused_tick, "{resumed}");
+
+    let switched: Value = serde_json::from_str(&run.next_line("the switch response"))
+        .expect("the switch response is JSON");
+    assert_eq!(switched["ok"], true, "{switched}");
+    assert_eq!(switched["cmd"], "switch", "{switched}");
+    assert_eq!(switched["id"], "sw", "{switched}");
+    assert_eq!(switched["action"], "other.csp", "{switched}");
+    let switched_tick = switched["tick"].as_u64().expect("a tick");
+    assert_eq!(
+        switched_tick,
+        paused_tick + 1,
+        "the first tick after resume applied it: {switched}"
+    );
+    let new_id = switched["instance"].as_u64().expect("the new instance id");
+    assert_ne!(new_id, 0, "{switched}");
+
+    run.close_stdin();
+    let output = run.finish();
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+
+    let source_baseline = dir.join("source.tsv");
+    let source = run_with_input(
+        &[
+            OsStr::new("-i"),
+            image.as_os_str(),
+            OsStr::new("--ticks"),
+            OsStr::new("12"),
+            OsStr::new("--unpaced"),
+            OsStr::new("--trace-file"),
+            source_baseline.as_os_str(),
+        ],
+        "",
+    );
+    assert!(source.status.success(), "stderr: {}", stderr(&source));
+    let other_baseline = dir.join("other.tsv");
+    let other_image = dir.join("other.csp");
+    let other = run_with_input(
+        &[
+            OsStr::new("-i"),
+            other_image.as_os_str(),
+            OsStr::new("--ticks"),
+            OsStr::new("12"),
+            OsStr::new("--unpaced"),
+            OsStr::new("--trace-file"),
+            other_baseline.as_os_str(),
+        ],
+        "",
+    );
+    assert!(other.status.success(), "stderr: {}", stderr(&other));
+
+    let rows: Vec<String> = fs::read_to_string(&trace)
+        .expect("the trace reads")
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    let source_rows: Vec<String> = fs::read_to_string(&source_baseline)
+        .expect("the source baseline reads")
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    let other_rows: Vec<String> = fs::read_to_string(&other_baseline)
+        .expect("the other baseline reads")
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    assert_eq!(rows.len(), 13, "the trace covers 12 ticks: {rows:?}");
+    assert_eq!(rows[0], source_rows[0], "header");
+    for tick in 0..12u64 {
+        let index = tick as usize + 1;
+        let expected = if tick < switched_tick {
+            &source_rows[index]
+        } else {
+            &other_rows[index]
+        };
+        assert_eq!(&rows[index], expected, "tick {tick}: {rows:?}");
+    }
+}
+
+#[test]
+fn pause_and_resume_are_idempotent() {
+    let dir = scratch("pause-idempotent");
+    let image = write_image(&dir);
+
+    let mut run = Interactive::spawn(&[
+        OsStr::new("-i"),
+        image.as_os_str(),
+        OsStr::new("--director"),
+        OsStr::new("--ticks"),
+        OsStr::new("40"),
+    ]);
+
+    let idle_resume = exchange(
+        &mut run,
+        "{\"cmd\":\"resume\",\"id\":\"r0\"}\n",
+        "the idle resume response",
+    );
+    assert_eq!(idle_resume["ok"], true, "{idle_resume}");
+    assert_eq!(idle_resume["cmd"], "resume", "{idle_resume}");
+    assert_eq!(idle_resume["id"], "r0", "{idle_resume}");
+    assert_eq!(idle_resume["paused"], false, "{idle_resume}");
+
+    let paused = exchange(
+        &mut run,
+        "{\"cmd\":\"pause\",\"id\":\"p1\"}\n",
+        "the pause response",
+    );
+    assert_eq!(paused["ok"], true, "{paused}");
+    assert_eq!(paused["paused"], true, "{paused}");
+
+    let paused_again = exchange(
+        &mut run,
+        "{\"cmd\":\"pause\",\"id\":\"p2\"}\n",
+        "the repeated pause response",
+    );
+    assert_eq!(paused_again["ok"], true, "{paused_again}");
+    assert_eq!(paused_again["paused"], true, "{paused_again}");
+    assert_eq!(paused_again["tick"], paused["tick"], "{paused_again}");
+
+    let state = exchange(
+        &mut run,
+        "{\"cmd\":\"state\",\"id\":\"s\"}\n",
+        "the paused state",
+    );
+    assert_eq!(state["state"]["paused"], true, "{state}");
+
+    let resumed = exchange(
+        &mut run,
+        "{\"cmd\":\"resume\",\"id\":\"r1\"}\n",
+        "the resume response",
+    );
+    assert_eq!(resumed["ok"], true, "{resumed}");
+    assert_eq!(resumed["paused"], false, "{resumed}");
+
+    let resumed_again = exchange(
+        &mut run,
+        "{\"cmd\":\"resume\",\"id\":\"r2\"}\n",
+        "the repeated resume response",
+    );
+    assert_eq!(resumed_again["ok"], true, "{resumed_again}");
+    assert_eq!(resumed_again["paused"], false, "{resumed_again}");
+
+    run.close_stdin();
+    let output = run.finish();
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+}
+
+#[test]
+fn pause_and_resume_after_the_run_ends_are_unapplied() {
+    let dir = scratch("pause-unapplied-end");
+    let image = write_image(&dir);
+
+    let output = run_director(
+        &image,
+        "0",
+        "{\"cmd\":\"pause\",\"id\":\"p\"}\n{\"cmd\":\"resume\",\"id\":\"r\"}\n{\"cmd\":\"state\",\"id\":\"s\"}\n",
+    );
+
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    let lines = director_lines(&output);
+    assert_eq!(lines.len(), 3, "stdout: {}", stdout(&output));
+    for (line, (cmd, id)) in lines[..2].iter().zip([("pause", "p"), ("resume", "r")]) {
+        assert_eq!(line["ok"], false, "{line}");
+        assert_eq!(line["cmd"], cmd, "{line}");
+        assert_eq!(line["id"], id, "{line}");
+        assert_eq!(line["tick"], 0, "{line}");
+        assert_eq!(line["error"]["code"], "rt.director-unapplied", "{line}");
+    }
+    let state = &lines[2];
+    assert_eq!(state["ok"], true, "{state}");
+    assert_eq!(state["state"]["paused"], false, "{state}");
+    assert_eq!(state["state"]["ended"], true, "{state}");
+    assert_eq!(state["state"]["outcome"], "budget", "{state}");
+    assert_eq!(state["state"]["tick"], 0, "{state}");
+}
+
+#[test]
+fn queued_rulings_are_unapplied_when_the_run_ends_paused() {
+    let dir = scratch("paused-unapplied");
+    let image = write_image_named(&dir, "spin.csp", SPIN);
+    write_image_named(&dir, "act.csp", PARAM);
+
+    let mut run = Interactive::spawn(&[
+        OsStr::new("-i"),
+        image.as_os_str(),
+        OsStr::new("--actions"),
+        dir.as_os_str(),
+        OsStr::new("--director"),
+        OsStr::new("--ticks"),
+        OsStr::new("100"),
+    ]);
+
+    let pause = exchange(
+        &mut run,
+        "{\"cmd\":\"pause\",\"id\":\"p\"}\n",
+        "the pause response",
+    );
+    assert_eq!(pause["ok"], true, "{pause}");
+    assert_eq!(pause["paused"], true, "{pause}");
+
+    run.send(
+        "{\"cmd\":\"switch\",\"action\":\"act.csp\",\"id\":\"sw\"}\n{\"cmd\":\"param\",\"params\":{\"slot\":9},\"id\":\"r\"}\n",
+    );
+    let state = exchange(
+        &mut run,
+        "{\"cmd\":\"state\",\"id\":\"s\"}\n",
+        "the paused state",
+    );
+    assert_eq!(state["state"]["paused"], true, "{state}");
+    assert!(
+        !run.seen
+            .iter()
+            .any(|line| line.contains("\"cmd\":\"switch\"") || line.contains("\"cmd\":\"param\"")),
+        "no ruling response while paused: {:?}",
+        run.seen
+    );
+
+    interrupt(&run.child);
+    let output = run.finish();
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
+    let lines = director_lines(&output);
+    let unapplied: Vec<&Value> = lines
+        .iter()
+        .filter(|line| line["cmd"] == "switch" || line["cmd"] == "param")
+        .collect();
+    assert_eq!(unapplied.len(), 2, "stdout: {}", stdout(&output));
+    for (line, (cmd, id)) in unapplied.iter().zip([("switch", "sw"), ("param", "r")]) {
+        assert_eq!(line["ok"], false, "{line}");
+        assert_eq!(line["cmd"], cmd, "{line}");
+        assert_eq!(line["id"], id, "{line}");
+        assert_eq!(line["error"]["code"], "rt.director-unapplied", "{line}");
+    }
+    assert!(
+        !stdout(&output).contains("rt.director-unpaired-outcome"),
+        "stdout: {}",
+        stdout(&output)
+    );
+}
+
+#[test]
+fn state_reports_pause_and_terminal_outcome() {
+    let dir = scratch("state-fields");
+    let image = write_image(&dir);
+
+    let mut run = Interactive::spawn(&[
+        OsStr::new("-i"),
+        image.as_os_str(),
+        OsStr::new("--director"),
+        OsStr::new("--ticks"),
+        OsStr::new("40"),
+    ]);
+    let running = exchange(
+        &mut run,
+        "{\"cmd\":\"state\",\"id\":\"s0\"}\n",
+        "the running state",
+    );
+    assert_eq!(running["state"]["paused"], false, "{running}");
+    assert_eq!(running["state"]["ended"], false, "{running}");
+    assert!(running["state"]["outcome"].is_null(), "{running}");
+
+    let paused = exchange(
+        &mut run,
+        "{\"cmd\":\"pause\",\"id\":\"p\"}\n",
+        "the pause response",
+    );
+    assert_eq!(paused["ok"], true, "{paused}");
+    let paused_state = exchange(
+        &mut run,
+        "{\"cmd\":\"state\",\"id\":\"s1\"}\n",
+        "the paused state",
+    );
+    assert_eq!(paused_state["state"]["paused"], true, "{paused_state}");
+    assert_eq!(paused_state["state"]["ended"], false, "{paused_state}");
+    assert!(paused_state["state"]["outcome"].is_null(), "{paused_state}");
+
+    let resumed = exchange(
+        &mut run,
+        "{\"cmd\":\"resume\",\"id\":\"r\"}\n",
+        "the resume response",
+    );
+    assert_eq!(resumed["ok"], true, "{resumed}");
+    run.close_stdin();
+    let stopped = run.finish();
+    assert!(stopped.status.success(), "stderr: {}", stderr(&stopped));
+
+    let mut budget = Interactive::spawn(&[
+        OsStr::new("-i"),
+        image.as_os_str(),
+        OsStr::new("--director"),
+        OsStr::new("--ticks"),
+        OsStr::new("1"),
+        OsStr::new("--unpaced"),
+    ]);
+    thread::sleep(Duration::from_millis(200));
+    let ended = exchange(
+        &mut budget,
+        "{\"cmd\":\"state\",\"id\":\"end\"}\n",
+        "the budget-ended state",
+    );
+    assert_eq!(ended["ok"], true, "{ended}");
+    assert_eq!(ended["state"]["paused"], false, "{ended}");
+    assert_eq!(ended["state"]["ended"], true, "{ended}");
+    assert_eq!(ended["state"]["outcome"], "budget", "{ended}");
+    assert_eq!(ended["tick"], 1, "{ended}");
+    budget.close_stdin();
+    let budget_output = budget.finish();
+    assert!(
+        budget_output.status.success(),
+        "stderr: {}",
+        stderr(&budget_output)
+    );
+
+    let halt = write_image_named(&dir, "halt.csp", HALT);
+    let mut halted = Interactive::spawn(&[
+        OsStr::new("-i"),
+        halt.as_os_str(),
+        OsStr::new("--director"),
+        OsStr::new("--until-halt"),
+    ]);
+    thread::sleep(Duration::from_millis(200));
+    let halted_state = exchange(
+        &mut halted,
+        "{\"cmd\":\"state\",\"id\":\"halt\"}\n",
+        "the halted state",
+    );
+    assert_eq!(halted_state["ok"], true, "{halted_state}");
+    assert_eq!(halted_state["state"]["ended"], true, "{halted_state}");
+    assert_eq!(halted_state["state"]["outcome"], "halted", "{halted_state}");
+    halted.close_stdin();
+    let halted_output = halted.finish();
+    assert!(
+        halted_output.status.success(),
+        "stderr: {}",
+        stderr(&halted_output)
+    );
+}
+
+#[test]
+fn a_paused_run_with_a_queued_switch_records_and_replays_exactly() {
+    let dir = scratch("pause-record-replay");
+    let image = write_image(&dir);
+    write_image_named(&dir, "other.csp", OTHER);
+    let trace = dir.join("recorded.tsv");
+    let tape = dir.join("run.jsonl");
+    let decisions = dir.join("decisions.jsonl");
+
+    let mut run = Interactive::spawn(&[
+        OsStr::new("-i"),
+        image.as_os_str(),
+        OsStr::new("--actions"),
+        dir.as_os_str(),
+        OsStr::new("--director"),
+        OsStr::new("--ticks"),
+        OsStr::new("20"),
+        OsStr::new("--trace-file"),
+        trace.as_os_str(),
+        OsStr::new("--record"),
+        tape.as_os_str(),
+        OsStr::new("--decisions"),
+        decisions.as_os_str(),
+    ]);
+    let pause = exchange(
+        &mut run,
+        "{\"cmd\":\"pause\",\"id\":\"p\"}\n",
+        "the pause response",
+    );
+    assert_eq!(pause["ok"], true, "{pause}");
+    let paused_tick = pause["tick"].as_u64().expect("a tick");
+
+    run.send("{\"cmd\":\"switch\",\"action\":\"other.csp\",\"id\":\"sw\"}\n");
+    let state = exchange(
+        &mut run,
+        "{\"cmd\":\"state\",\"id\":\"s\"}\n",
+        "the paused state",
+    );
+    assert_eq!(state["state"]["paused"], true, "{state}");
+    assert_eq!(state["state"]["tick"], paused_tick, "{state}");
+    let instances = state["state"]["instances"].as_array().expect("instances");
+    assert_eq!(instances.len(), 1, "{state}");
+    assert_eq!(instances[0]["id"], 0, "{state}");
+    assert_eq!(
+        instances[0]["action"],
+        image.display().to_string(),
+        "{state}"
+    );
+
+    thread::sleep(Duration::from_millis(80));
+    let resumed = exchange(
+        &mut run,
+        "{\"cmd\":\"resume\",\"id\":\"r\"}\n",
+        "the resume response",
+    );
+    assert_eq!(resumed["ok"], true, "{resumed}");
+    assert_eq!(resumed["paused"], false, "{resumed}");
+    let switched: Value = serde_json::from_str(&run.next_line("the switch response"))
+        .expect("the switch response is JSON");
+    assert_eq!(switched["ok"], true, "{switched}");
+    assert_eq!(switched["tick"], paused_tick + 1, "{switched}");
+
+    run.close_stdin();
+    let recorded = run.finish();
+    assert!(recorded.status.success(), "stderr: {}", stderr(&recorded));
+
+    let recorded_trace = fs::read_to_string(&trace).expect("the trace writes");
+    let text = fs::read_to_string(&tape).expect("the tape reads");
+    let document: Value = serde_json::from_str(&text).expect("the tape is one document");
+    let rulings = document["rulings"].as_array().expect("rulings is an array");
+    assert_eq!(rulings.len(), 1, "the switch is recorded: {text}");
+    assert_eq!(rulings[0]["director"], true, "{text}");
+    let log = fs::read_to_string(&decisions).expect("the decisions log reads");
+    assert!(log.contains("\"kind\":\"ruling\""), "{log}");
+
+    let replayed = run_with_input(
+        &[
+            OsStr::new("-i"),
+            image.as_os_str(),
+            OsStr::new("--replay-run"),
+            tape.as_os_str(),
+            OsStr::new("--actions"),
+            dir.as_os_str(),
+            OsStr::new("--trace"),
+            OsStr::new("--json"),
+        ],
+        "",
+    );
+    assert!(replayed.status.success(), "stderr: {}", stderr(&replayed));
+    assert_eq!(
+        stdout(&replayed),
+        recorded_trace,
+        "the replay is the same trajectory"
+    );
+    let warning = stderr(&replayed);
+    assert!(
+        !warning.contains("rt.replay-failed")
+            && !warning.contains("rt.replay-unused")
+            && !warning.contains("rt.replay-orphan"),
+        "the replay is clean: {warning}"
+    );
+}
+
+#[test]
+fn a_replay_run_allows_pause_and_resume_but_refuses_live_rulings() {
+    let dir = scratch("replay-run-pause");
+    let image = write_image(&dir);
+    let tape = dir.join("run.jsonl");
+    let recorded = run_with_input(
+        &[
+            OsStr::new("-i"),
+            image.as_os_str(),
+            OsStr::new("--ticks"),
+            OsStr::new("20000"),
+            OsStr::new("--unpaced"),
+            OsStr::new("--record"),
+            tape.as_os_str(),
+        ],
+        "",
+    );
+    assert!(recorded.status.success(), "stderr: {}", stderr(&recorded));
+
+    let baseline_trace = dir.join("baseline.tsv");
+    let baseline = run_with_input(
+        &[
+            OsStr::new("-i"),
+            image.as_os_str(),
+            OsStr::new("--replay-run"),
+            tape.as_os_str(),
+            OsStr::new("--trace-file"),
+            baseline_trace.as_os_str(),
+            OsStr::new("--json"),
+        ],
+        "",
+    );
+    assert!(baseline.status.success(), "stderr: {}", stderr(&baseline));
+
+    let replay_trace = dir.join("replay.tsv");
+    let mut replay = Interactive::spawn(&[
+        OsStr::new("-i"),
+        image.as_os_str(),
+        OsStr::new("--replay-run"),
+        tape.as_os_str(),
+        OsStr::new("--director"),
+        OsStr::new("--trace-file"),
+        replay_trace.as_os_str(),
+        OsStr::new("--json"),
+    ]);
+    let pause = exchange(
+        &mut replay,
+        "{\"cmd\":\"pause\",\"id\":\"p\"}\n",
+        "the replay pause response",
+    );
+    assert_eq!(pause["ok"], true, "{pause}");
+    assert_eq!(pause["cmd"], "pause", "{pause}");
+    assert_eq!(pause["paused"], true, "{pause}");
+    let paused_tick = pause["tick"].as_u64().expect("a tick");
+
+    let paused_state = exchange(
+        &mut replay,
+        "{\"cmd\":\"state\",\"id\":\"s1\"}\n",
+        "the paused replay state",
+    );
+    assert_eq!(paused_state["state"]["paused"], true, "{paused_state}");
+    assert_eq!(paused_state["state"]["tick"], paused_tick, "{paused_state}");
+
+    thread::sleep(Duration::from_millis(80));
+    let later_state = exchange(
+        &mut replay,
+        "{\"cmd\":\"state\",\"id\":\"s2\"}\n",
+        "the state after waiting while paused",
+    );
+    assert_eq!(later_state["state"]["tick"], paused_tick, "{later_state}");
+
+    for (cmd, id, command) in [
+        (
+            "switch",
+            "sw",
+            "{\"cmd\":\"switch\",\"action\":\"other.csp\",\"id\":\"sw\"}\n",
+        ),
+        (
+            "param",
+            "pm",
+            "{\"cmd\":\"param\",\"params\":{\"slot\":9},\"id\":\"pm\"}\n",
+        ),
+    ] {
+        let failure = exchange(&mut replay, command, "the replay refusal");
+        assert_eq!(failure["ok"], false, "{failure}");
+        assert_eq!(failure["cmd"], cmd, "{failure}");
+        assert_eq!(failure["id"], id, "{failure}");
+        assert_eq!(
+            failure["error"]["code"], "rt.director-replaying",
+            "{failure}"
+        );
+    }
+
+    let resumed = exchange(
+        &mut replay,
+        "{\"cmd\":\"resume\",\"id\":\"r\"}\n",
+        "the replay resume response",
+    );
+    assert_eq!(resumed["ok"], true, "{resumed}");
+    assert_eq!(resumed["paused"], false, "{resumed}");
+    assert_eq!(resumed["tick"], paused_tick, "{resumed}");
+
+    replay.close_stdin();
+    let output = replay.finish();
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    assert_eq!(
+        fs::read(&replay_trace).expect("the replay trace reads"),
+        fs::read(&baseline_trace).expect("the baseline trace reads"),
+        "the replayed trajectory is unchanged by pause and resume"
+    );
+}
+
+/// The run report is written alongside the director lines on stdout when
+/// --report json is passed; this parses both without assuming only one kind.
+fn mixed_lines(output: &Output) -> Vec<Value> {
+    stdout(output)
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap_or_else(|_| panic!("non-JSON line: {line}")))
+        .collect()
+}
+
+fn assert_paused_eof_stops(output: &Output, paused_tick: Option<u64>) {
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(output));
+    let lines = mixed_lines(output);
+    let unapplied: Vec<&Value> = lines
+        .iter()
+        .filter(|line| line["cmd"] == "switch" || line["cmd"] == "param")
+        .collect();
+    assert_eq!(unapplied.len(), 2, "stdout: {}", stdout(output));
+    for (line, (cmd, id)) in unapplied.iter().zip([("switch", "sw"), ("param", "pm")]) {
+        assert_eq!(line["ok"], false, "{line}");
+        assert_eq!(line["cmd"], cmd, "{line}");
+        assert_eq!(line["id"], id, "{line}");
+        assert_eq!(line["error"]["code"], "rt.director-unapplied", "{line}");
+        if let Some(tick) = paused_tick {
+            assert_eq!(line["tick"], tick, "{line}");
+        }
+    }
+    let report = lines
+        .iter()
+        .find(|line| line["kind"] == "run")
+        .expect("the run report is written");
+    assert_eq!(report["outcome"], "stopped", "{report}");
+    if let Some(tick) = paused_tick {
+        assert_eq!(report["ticks"], tick, "{report}");
+    }
+
+    let warning = stderr(output);
+    assert!(
+        warning.contains("warning[rt.director-paused-eof]"),
+        "stderr: {warning}"
+    );
+    assert!(
+        warning.contains("stdin") && warning.contains("paused"),
+        "stderr: {warning}"
+    );
+}
+
+#[test]
+fn closing_stdin_while_paused_stops_the_run_and_reports_it() {
+    let dir = scratch("pause-eof");
+    let image = write_image(&dir);
+    write_image_named(&dir, "other.csp", OTHER);
+
+    let mut run = Interactive::spawn(&[
+        OsStr::new("-i"),
+        image.as_os_str(),
+        OsStr::new("--actions"),
+        dir.as_os_str(),
+        OsStr::new("--director"),
+        OsStr::new("--ticks"),
+        OsStr::new("100"),
+        OsStr::new("--report"),
+        OsStr::new("json"),
+    ]);
+    let pause = exchange(
+        &mut run,
+        "{\"cmd\":\"pause\",\"id\":\"p\"}\n",
+        "the pause response",
+    );
+    assert_eq!(pause["ok"], true, "{pause}");
+    assert_eq!(pause["paused"], true, "{pause}");
+    let paused_tick = pause["tick"].as_u64().expect("a tick");
+
+    run.send(
+        "{\"cmd\":\"switch\",\"action\":\"other.csp\",\"id\":\"sw\"}\n{\"cmd\":\"param\",\"params\":{\"slot\":9},\"id\":\"pm\"}\n",
+    );
+    let state = exchange(
+        &mut run,
+        "{\"cmd\":\"state\",\"id\":\"s\"}\n",
+        "the paused state",
+    );
+    assert_eq!(state["state"]["paused"], true, "{state}");
+    assert_eq!(state["state"]["tick"], paused_tick, "{state}");
+
+    run.close_stdin();
+    let output = run.finish();
+    assert_paused_eof_stops(&output, Some(paused_tick));
+}
+
+#[test]
+fn closing_stdin_while_paused_in_an_unpaced_run_stops_and_reports_it() {
+    let dir = scratch("pause-eof-unpaced");
+    let image = write_image(&dir);
+    write_image_named(&dir, "other.csp", OTHER);
+    let input = "{\"cmd\":\"pause\"}\n{\"cmd\":\"switch\",\"action\":\"other.csp\",\"id\":\"sw\"}\n{\"cmd\":\"param\",\"params\":{\"slot\":9},\"id\":\"pm\"}\n";
+
+    let output = run_with_input(
+        &[
+            OsStr::new("-i"),
+            image.as_os_str(),
+            OsStr::new("--actions"),
+            dir.as_os_str(),
+            OsStr::new("--director"),
+            OsStr::new("--unpaced"),
+            OsStr::new("--ticks"),
+            OsStr::new("1000000"),
+            OsStr::new("--report"),
+            OsStr::new("json"),
+        ],
+        input,
+    );
+
+    assert_paused_eof_stops(&output, None);
+}
+
+#[test]
+fn resume_queues_the_rest_of_its_batch_before_the_next_tick() {
+    let dir = scratch("pause-resume-batch");
+    let image = write_image(&dir);
+    write_image_named(&dir, "other.csp", OTHER);
+    write_image_named(&dir, "act.csp", PARAM);
+    let trace = dir.join("paused.tsv");
+
+    let mut run = Interactive::spawn(&[
+        OsStr::new("-i"),
+        image.as_os_str(),
+        OsStr::new("--actions"),
+        dir.as_os_str(),
+        OsStr::new("--director"),
+        OsStr::new("--ticks"),
+        OsStr::new("12"),
+        OsStr::new("--trace-file"),
+        trace.as_os_str(),
+    ]);
+    let pause = exchange(
+        &mut run,
+        "{\"cmd\":\"pause\",\"id\":\"p\"}\n",
+        "the pause response",
+    );
+    assert_eq!(pause["ok"], true, "{pause}");
+    let paused_tick = pause["tick"].as_u64().expect("a tick");
+    assert!(paused_tick < 5, "the pause lands early: {paused_tick}");
+
+    run.send(
+        "{\"cmd\":\"pause\",\"id\":\"p2\"}\n{\"cmd\":\"switch\",\"action\":\"other.csp\",\"id\":\"a\"}\n{\"cmd\":\"resume\",\"id\":\"r\"}\n{\"cmd\":\"switch\",\"action\":\"act.csp\",\"id\":\"b\"}\n{\"cmd\":\"state\",\"id\":\"s\"}\n",
+    );
+    let next = |run: &mut Interactive, what: &str| -> Value {
+        let line = run.next_line(what);
+        serde_json::from_str(&line).unwrap_or_else(|_| panic!("non-JSON stdout line: {line}"))
+    };
+
+    let repeated = next(&mut run, "the repeated pause response");
+    assert_eq!(repeated["cmd"], "pause", "{repeated}");
+    assert_eq!(repeated["paused"], true, "{repeated}");
+    assert_eq!(repeated["tick"], paused_tick, "{repeated}");
+
+    let resumed = next(&mut run, "the resume response");
+    assert_eq!(resumed["cmd"], "resume", "{resumed}");
+    assert_eq!(resumed["paused"], false, "{resumed}");
+    assert_eq!(resumed["tick"], paused_tick, "{resumed}");
+
+    let state = next(&mut run, "the state at the resume boundary");
+    assert_eq!(state["cmd"], "state", "{state}");
+    assert_eq!(state["tick"], paused_tick, "{state}");
+    assert_eq!(state["state"]["paused"], false, "{state}");
+    assert_eq!(state["state"]["tick"], paused_tick, "{state}");
+
+    let first = next(&mut run, "the first switch response");
+    assert_eq!(first["ok"], true, "{first}");
+    assert_eq!(first["cmd"], "switch", "{first}");
+    assert_eq!(first["id"], "a", "{first}");
+    assert_eq!(first["action"], "other.csp", "{first}");
+    let first_tick = first["tick"].as_u64().expect("a tick");
+    assert_eq!(first_tick, paused_tick + 1, "{first}");
+
+    let second = next(&mut run, "the second switch response");
+    assert_eq!(second["ok"], true, "{second}");
+    assert_eq!(second["cmd"], "switch", "{second}");
+    assert_eq!(second["id"], "b", "{second}");
+    assert_eq!(second["action"], "act.csp", "{second}");
+    let second_tick = second["tick"].as_u64().expect("a tick");
+    assert_eq!(second_tick, first_tick + 1, "{second}");
+
+    run.close_stdin();
+    let output = run.finish();
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+
+    let source_baseline = dir.join("source.tsv");
+    let source = run_with_input(
+        &[
+            OsStr::new("-i"),
+            image.as_os_str(),
+            OsStr::new("--ticks"),
+            OsStr::new("12"),
+            OsStr::new("--unpaced"),
+            OsStr::new("--trace-file"),
+            source_baseline.as_os_str(),
+        ],
+        "",
+    );
+    assert!(source.status.success(), "stderr: {}", stderr(&source));
+
+    let other_baseline = dir.join("other.tsv");
+    let other_image = dir.join("other.csp");
+    let other = run_with_input(
+        &[
+            OsStr::new("-i"),
+            other_image.as_os_str(),
+            OsStr::new("--ticks"),
+            OsStr::new("12"),
+            OsStr::new("--unpaced"),
+            OsStr::new("--trace-file"),
+            other_baseline.as_os_str(),
+        ],
+        "",
+    );
+    assert!(other.status.success(), "stderr: {}", stderr(&other));
+
+    let param_baseline = dir.join("param.tsv");
+    let param_image = dir.join("act.csp");
+    let param = run_with_input(
+        &[
+            OsStr::new("-i"),
+            param_image.as_os_str(),
+            OsStr::new("--ticks"),
+            OsStr::new("12"),
+            OsStr::new("--unpaced"),
+            OsStr::new("--trace-file"),
+            param_baseline.as_os_str(),
+        ],
+        "",
+    );
+    assert!(param.status.success(), "stderr: {}", stderr(&param));
+
+    let rows: Vec<String> = fs::read_to_string(&trace)
+        .expect("the trace reads")
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    let source_rows: Vec<String> = fs::read_to_string(&source_baseline)
+        .expect("the source baseline reads")
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    let other_rows: Vec<String> = fs::read_to_string(&other_baseline)
+        .expect("the other baseline reads")
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    let param_rows: Vec<String> = fs::read_to_string(&param_baseline)
+        .expect("the param baseline reads")
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    assert_eq!(rows.len(), 13, "the trace covers 12 ticks: {rows:?}");
+    assert_eq!(rows[0], source_rows[0], "header");
+    for tick in 0..12u64 {
+        let index = tick as usize + 1;
+        let expected = if tick < first_tick {
+            &source_rows[index]
+        } else if tick < second_tick {
+            &other_rows[index]
+        } else {
+            &param_rows[index]
+        };
+        assert_eq!(&rows[index], expected, "tick {tick}: {rows:?}");
+    }
+}
+
+#[test]
+fn pause_freezes_the_stdout_trace_until_resumed() {
+    let dir = scratch("pause-trace-stdout");
+    let image = write_image(&dir);
+
+    let mut run = Interactive::spawn(&[
+        OsStr::new("-i"),
+        image.as_os_str(),
+        OsStr::new("--director"),
+        OsStr::new("--ticks"),
+        OsStr::new("20"),
+        OsStr::new("--trace"),
+    ]);
+    run.send("{\"cmd\":\"pause\",\"id\":\"p\"}\n");
+    let pause = loop {
+        let line = run.next_line("the pause response");
+        if line.starts_with('{') {
+            break serde_json::from_str::<Value>(&line).expect("director lines are JSON");
+        }
+    };
+    assert_eq!(pause["cmd"], "pause", "{pause}");
+    assert_eq!(pause["ok"], true, "{pause}");
+    assert_eq!(pause["paused"], true, "{pause}");
+
+    run.send("{\"cmd\":\"state\",\"id\":\"s\"}\n");
+    let paused_line = run.next_line("the paused state");
+    assert!(
+        paused_line.starts_with('{'),
+        "a trace row while paused: {paused_line}"
+    );
+    let paused_state: Value =
+        serde_json::from_str(&paused_line).expect("the state response is JSON");
+    assert_eq!(paused_state["cmd"], "state", "{paused_state}");
+    assert_eq!(paused_state["state"]["paused"], true, "{paused_state}");
+    let paused_tick = paused_state["state"]["tick"].as_u64().expect("a tick");
+
+    thread::sleep(Duration::from_millis(120));
+    run.send("{\"cmd\":\"resume\",\"id\":\"r\"}\n");
+    let resumed_line = run.next_line("the resume response");
+    assert!(
+        resumed_line.starts_with('{'),
+        "a trace row while paused: {resumed_line}"
+    );
+    let resumed: Value = serde_json::from_str(&resumed_line).expect("the resume response is JSON");
+    assert_eq!(resumed["cmd"], "resume", "{resumed}");
+    assert_eq!(resumed["paused"], false, "{resumed}");
+    assert_eq!(resumed["tick"], paused_tick, "{resumed}");
+
+    run.close_stdin();
+    let output = run.finish();
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+
+    let text = stdout(&output);
+    assert!(text.starts_with("tick\tbrow_l\tbrow_r\n"), "stdout: {text}");
+    let trace: Vec<&str> = text.lines().filter(|line| !line.starts_with('{')).collect();
+    assert_eq!(trace.len(), 21, "stdout: {text}");
+
+    let baseline = run_with_input(
+        &[
+            OsStr::new("-i"),
+            image.as_os_str(),
+            OsStr::new("--ticks"),
+            OsStr::new("20"),
+            OsStr::new("--unpaced"),
+            OsStr::new("--trace"),
+        ],
+        "",
+    );
+    assert!(baseline.status.success(), "stderr: {}", stderr(&baseline));
+    assert_eq!(trace.join("\n") + "\n", stdout(&baseline));
+}
+
+#[test]
+fn a_decision_log_replay_with_the_director_allows_pause_and_resume() {
+    let dir = scratch("replay-director-pause");
+    let image = write_image(&dir);
+    write_image_named(&dir, "other.csp", OTHER);
+    let decisions = dir.join("decisions.jsonl");
+
+    let mut run = Interactive::spawn(&[
+        OsStr::new("-i"),
+        image.as_os_str(),
+        OsStr::new("--actions"),
+        dir.as_os_str(),
+        OsStr::new("--director"),
+        OsStr::new("--ticks"),
+        OsStr::new("20"),
+        OsStr::new("--decisions"),
+        decisions.as_os_str(),
+    ]);
+    let switched = exchange(
+        &mut run,
+        "{\"cmd\":\"switch\",\"action\":\"other.csp\",\"id\":\"sw\"}\n",
+        "the switch response",
+    );
+    assert_eq!(switched["ok"], true, "{switched}");
+    run.close_stdin();
+    let recorded = run.finish();
+    assert!(recorded.status.success(), "stderr: {}", stderr(&recorded));
+
+    let baseline_trace = dir.join("baseline.tsv");
+    let baseline = run_with_input(
+        &[
+            OsStr::new("-i"),
+            image.as_os_str(),
+            OsStr::new("--actions"),
+            dir.as_os_str(),
+            OsStr::new("--replay"),
+            decisions.as_os_str(),
+            OsStr::new("--ticks"),
+            OsStr::new("20"),
+            OsStr::new("--trace-file"),
+            baseline_trace.as_os_str(),
+            OsStr::new("--json"),
+        ],
+        "",
+    );
+    assert!(baseline.status.success(), "stderr: {}", stderr(&baseline));
+
+    let replay_trace = dir.join("replay.tsv");
+    let mut replay = Interactive::spawn(&[
+        OsStr::new("-i"),
+        image.as_os_str(),
+        OsStr::new("--actions"),
+        dir.as_os_str(),
+        OsStr::new("--replay"),
+        decisions.as_os_str(),
+        OsStr::new("--director"),
+        OsStr::new("--ticks"),
+        OsStr::new("20"),
+        OsStr::new("--trace-file"),
+        replay_trace.as_os_str(),
+        OsStr::new("--json"),
+    ]);
+    let pause = exchange(
+        &mut replay,
+        "{\"cmd\":\"pause\",\"id\":\"p\"}\n",
+        "the replay pause response",
+    );
+    assert_eq!(pause["ok"], true, "{pause}");
+    assert_eq!(pause["cmd"], "pause", "{pause}");
+    assert_eq!(pause["paused"], true, "{pause}");
+    let paused_tick = pause["tick"].as_u64().expect("a tick");
+
+    thread::sleep(Duration::from_millis(80));
+    let state = exchange(
+        &mut replay,
+        "{\"cmd\":\"state\",\"id\":\"s\"}\n",
+        "the paused replay state",
+    );
+    assert_eq!(state["state"]["paused"], true, "{state}");
+    assert_eq!(state["state"]["tick"], paused_tick, "{state}");
+
+    for (cmd, id, command) in [
+        (
+            "switch",
+            "sw2",
+            "{\"cmd\":\"switch\",\"action\":\"other.csp\",\"id\":\"sw2\"}\n",
+        ),
+        (
+            "param",
+            "pm",
+            "{\"cmd\":\"param\",\"params\":{\"slot\":9},\"id\":\"pm\"}\n",
+        ),
+    ] {
+        let failure = exchange(&mut replay, command, "the replay refusal");
+        assert_eq!(failure["ok"], false, "{failure}");
+        assert_eq!(failure["cmd"], cmd, "{failure}");
+        assert_eq!(failure["id"], id, "{failure}");
+        assert_eq!(
+            failure["error"]["code"], "rt.director-replaying",
+            "{failure}"
+        );
+    }
+
+    let resumed = exchange(
+        &mut replay,
+        "{\"cmd\":\"resume\",\"id\":\"r\"}\n",
+        "the replay resume response",
+    );
+    assert_eq!(resumed["ok"], true, "{resumed}");
+    assert_eq!(resumed["paused"], false, "{resumed}");
+    assert_eq!(resumed["tick"], paused_tick, "{resumed}");
+
+    replay.close_stdin();
+    let with_director = replay.finish();
+    assert!(
+        with_director.status.success(),
+        "stderr: {}",
+        stderr(&with_director)
+    );
+    assert_eq!(
+        fs::read(&replay_trace).expect("the replay trace reads"),
+        fs::read(&baseline_trace).expect("the baseline trace reads"),
+        "the replayed trajectory is unchanged by pause and resume"
     );
     assert_eq!(
         stderr(&with_director),

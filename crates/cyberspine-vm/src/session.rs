@@ -23,11 +23,7 @@ pub(crate) fn run_session<B: Backend, P: RigPolicy>(
     let result = run_loop(&mut runtime, options, sink, on_event, arbiter);
 
     let outcome = match &result {
-        Ok(ending) => match ending {
-            Ending::Budget => Outcome::Budget,
-            Ending::Halted => Outcome::Halted,
-            Ending::Stopped => Outcome::Stopped,
-        },
+        Ok(ending) => ending.outcome(),
         Err(error) => error.outcome(),
     };
 
@@ -87,6 +83,16 @@ pub(crate) enum Ending {
     /// Ctrl-C, or the trace's reader closed the pipe: the configured end was
     /// not reached, and nothing about the run is wrong.
     Stopped,
+}
+
+impl Ending {
+    pub(crate) fn outcome(self) -> Outcome {
+        match self {
+            Self::Budget => Outcome::Budget,
+            Self::Halted => Outcome::Halted,
+            Self::Stopped => Outcome::Stopped,
+        }
+    }
 }
 
 pub(crate) fn run_loop<B: Backend, P: RigPolicy>(
@@ -151,5 +157,5 @@ pub(crate) fn run_loop<B: Backend, P: RigPolicy>(
         sink.push(into_diagnostic(notice));
     }
 
-    drive(runtime, options, &mut trace, on_event)
+    drive(runtime, options, &mut trace, on_event, sink)
 }

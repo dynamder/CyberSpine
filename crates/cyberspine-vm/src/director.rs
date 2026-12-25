@@ -9,7 +9,8 @@ use std::time::Duration;
 
 use cyberspine_arbiter::Sensors;
 use cyberspine_core::exec::Status;
-use cyberspine_diag::{Code, Coded, SCHEMA};
+use cyberspine_diag::{Code, Coded, Diagnostic, Diagnostics, SCHEMA};
+use cyberspine_run_report::Outcome;
 use cyberspine_runtime::runtime::{DirectorCommand, DirectorError, DirectorOutcome};
 use cyberspine_runtime::{Backend, InstanceId, Params, RigPolicy, Runtime};
 use serde::Serialize;
@@ -22,6 +23,7 @@ const RT_DIRECTOR_UNKNOWN_COMMAND: Code = Code::new("rt.director-unknown-command
 const RT_DIRECTOR_READ: Code = Code::new("rt.director-read");
 const RT_DIRECTOR_UNPAIRED: Code = Code::new("rt.director-unpaired-outcome");
 const RT_DIRECTOR_REPLAYING: Code = Code::new("rt.director-replaying");
+const RT_DIRECTOR_PAUSED_EOF: Code = Code::new("rt.director-paused-eof");
 
 const CTRL_C_POLL: Duration = Duration::from_millis(50);
 
@@ -30,7 +32,16 @@ pub(crate) struct Director {
     pending: VecDeque<Pending>,
     interactive: bool,
     closed: bool,
+    paused: bool,
+    ended: Option<Outcome>,
     rulings: RulingSource,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Hold {
+    Running,
+    Resumed,
+    Stopped,
 }
 
 struct Pending {
@@ -40,6 +51,12 @@ struct Pending {
 
 enum Message {
     State {
+        id: Option<Value>,
+    },
+    Pause {
+        id: Option<Value>,
+    },
+    Resume {
         id: Option<Value>,
     },
     Switch {
@@ -71,6 +88,8 @@ impl Director {
             pending: VecDeque::new(),
             interactive: io::stdin().is_terminal(),
             closed: false,
+            paused: false,
+            ended: None,
             rulings,
         })
     }
@@ -79,7 +98,7 @@ impl Director {
         &mut self,
         runtime: &mut Runtime<B, P>,
     ) -> io::Result<()> {
-        self.drain_until(runtime, false)
+        self.drain_until(runtime)
     }
 
     /// Answer the outcomes of rulings applied since the last call.
@@ -96,6 +115,41 @@ impl Director {
         Ok(())
     }
 
+    /// Block while paused, answering commands, until resumed, Ctrl-C, or stdin ends.
+    pub fn hold<B: Backend, P: RigPolicy>(
+        &mut self,
+        runtime: &mut Runtime<B, P>,
+        stop: &AtomicBool,
+        sink: &mut Diagnostics,
+    ) -> io::Result<Hold> {
+        if !self.paused {
+            return Ok(Hold::Running);
+        }
+        loop {
+            if !self.paused {
+                self.drain_until(runtime)?;
+                if !self.paused {
+                    return Ok(Hold::Resumed);
+                }
+            }
+            if stop.load(Ordering::SeqCst) {
+                return Ok(Hold::Stopped);
+            }
+            if self.closed {
+                sink.push(Diagnostic::warning(
+                    RT_DIRECTOR_PAUSED_EOF,
+                    "the director channel's stdin ended while the run was paused, so it can no longer be resumed; stopping",
+                ));
+                return Ok(Hold::Stopped);
+            }
+            match self.commands.recv_timeout(CTRL_C_POLL) {
+                Ok(message) => self.handle(runtime, message)?,
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => self.closed = true,
+            }
+        }
+    }
+
     /// Answer what is already queued, then, when stdin is piped, keep
     /// answering until EOF or Ctrl-C; an interactive terminal exits after
     /// the drain.
@@ -103,19 +157,21 @@ impl Director {
         &mut self,
         runtime: &mut Runtime<B, P>,
         stop: &AtomicBool,
+        outcome: Outcome,
     ) -> io::Result<()> {
+        self.ended = Some(outcome);
         self.answer_outcomes(runtime)?;
         while let Some(pending) = self.pending.pop_front() {
             answer_unapplied(runtime.now(), pending.cmd, pending.id.as_ref())?;
         }
-        self.drain_until(runtime, true)?;
+        self.drain_until(runtime)?;
         if self.interactive || self.closed || stop.load(Ordering::SeqCst) {
             return Ok(());
         }
         loop {
             // Polled only so Ctrl-C can break the wait; the wait is otherwise unbounded.
             match self.commands.recv_timeout(CTRL_C_POLL) {
-                Ok(message) => self.handle(runtime, message, true)?,
+                Ok(message) => self.handle(runtime, message)?,
                 Err(RecvTimeoutError::Timeout) => {
                     if stop.load(Ordering::SeqCst) {
                         return Ok(());
@@ -132,14 +188,13 @@ impl Director {
     fn drain_until<B: Backend, P: RigPolicy>(
         &mut self,
         runtime: &mut Runtime<B, P>,
-        ended: bool,
     ) -> io::Result<()> {
         if self.closed {
             return Ok(());
         }
         loop {
             match self.commands.try_recv() {
-                Ok(message) => self.handle(runtime, message, ended)?,
+                Ok(message) => self.handle(runtime, message)?,
                 Err(TryRecvError::Empty) => return Ok(()),
                 Err(TryRecvError::Disconnected) => {
                     self.closed = true;
@@ -153,10 +208,23 @@ impl Director {
         &mut self,
         runtime: &mut Runtime<B, P>,
         message: Message,
-        ended: bool,
     ) -> io::Result<()> {
         match message {
-            Message::State { id } => answer_state(runtime, id.as_ref()),
+            Message::State { id } => self.answer_state(runtime, id.as_ref()),
+            Message::Pause { id } => {
+                if self.ended.is_some() {
+                    return answer_unapplied(runtime.now(), "pause", id.as_ref());
+                }
+                self.paused = true;
+                answer_control(runtime.now(), "pause", id.as_ref(), self.paused)
+            }
+            Message::Resume { id } => {
+                if self.ended.is_some() {
+                    return answer_unapplied(runtime.now(), "resume", id.as_ref());
+                }
+                self.paused = false;
+                answer_control(runtime.now(), "resume", id.as_ref(), self.paused)
+            }
             Message::Error {
                 cmd,
                 id,
@@ -171,7 +239,7 @@ impl Director {
                 if self.rulings == RulingSource::Replayed {
                     return answer_replaying(runtime.now(), "switch", id.as_ref());
                 }
-                if ended {
+                if self.ended.is_some() {
                     return answer_unapplied(runtime.now(), "switch", id.as_ref());
                 }
                 runtime.direct(DirectorCommand::Switch { action, instance });
@@ -186,7 +254,7 @@ impl Director {
                 if self.rulings == RulingSource::Replayed {
                     return answer_replaying(runtime.now(), "param", id.as_ref());
                 }
-                if ended {
+                if self.ended.is_some() {
                     return answer_unapplied(runtime.now(), "param", id.as_ref());
                 }
                 runtime.direct(DirectorCommand::Param { params, instance });
@@ -194,6 +262,24 @@ impl Director {
                 Ok(())
             }
         }
+    }
+
+    fn answer_state<B: Backend, P: RigPolicy>(
+        &self,
+        runtime: &Runtime<B, P>,
+        id: Option<&Value>,
+    ) -> io::Result<()> {
+        let state = snapshot(runtime, self.paused, self.ended);
+        let response = StateResponse {
+            schema: SCHEMA,
+            kind: "director",
+            cmd: "state",
+            id,
+            ok: true,
+            tick: state.tick,
+            state,
+        };
+        write_line(&response)
     }
 }
 
@@ -267,6 +353,8 @@ fn parse(line: &str) -> Message {
     };
     match cmd.as_str() {
         "state" => Message::State { id },
+        "pause" => Message::Pause { id },
+        "resume" => Message::Resume { id },
         "switch" => parse_switch(fields, id),
         "param" => parse_param(fields, id),
         _ => {
@@ -379,6 +467,9 @@ struct StateResponse<'a> {
 struct Snapshot<'a> {
     tick: u64,
     hz: u32,
+    paused: bool,
+    ended: bool,
+    outcome: Option<&'static str>,
     instances: Vec<InstanceSnapshot<'a>>,
     sensors: &'a Sensors,
 }
@@ -398,6 +489,18 @@ struct Variables<'a> {
     f: &'a [f32],
     i: &'a [i32],
     s: Vec<&'a str>,
+}
+
+#[derive(Serialize)]
+struct ControlResponse<'a> {
+    schema: u32,
+    kind: &'static str,
+    cmd: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    id: Option<&'a Value>,
+    ok: bool,
+    tick: u64,
+    paused: bool,
 }
 
 #[derive(Serialize)]
@@ -433,19 +536,15 @@ struct ErrorBody<'a> {
     message: &'a str,
 }
 
-fn answer_state<B: Backend, P: RigPolicy>(
-    runtime: &Runtime<B, P>,
-    id: Option<&Value>,
-) -> io::Result<()> {
-    let state = snapshot(runtime);
-    let response = StateResponse {
+fn answer_control(tick: u64, cmd: &str, id: Option<&Value>, paused: bool) -> io::Result<()> {
+    let response = ControlResponse {
         schema: SCHEMA,
         kind: "director",
-        cmd: "state",
+        cmd,
         id,
         ok: true,
-        tick: state.tick,
-        state,
+        tick,
+        paused,
     };
     write_line(&response)
 }
@@ -553,10 +652,17 @@ fn write_line(response: &impl Serialize) -> io::Result<()> {
     out.write_all(b"\n")
 }
 
-fn snapshot<B: Backend, P: RigPolicy>(runtime: &Runtime<B, P>) -> Snapshot<'_> {
+fn snapshot<B: Backend, P: RigPolicy>(
+    runtime: &Runtime<B, P>,
+    paused: bool,
+    ended: Option<Outcome>,
+) -> Snapshot<'_> {
     Snapshot {
         tick: runtime.now(),
         hz: runtime.hz().get(),
+        paused,
+        ended: ended.is_some(),
+        outcome: ended.map(Outcome::as_str),
         instances: runtime
             .scheduler()
             .coroutines()
