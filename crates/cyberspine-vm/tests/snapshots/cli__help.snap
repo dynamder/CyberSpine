@@ -54,6 +54,12 @@ Options:
       --trace
           Print one line per tick to stdout
 
+      --trace-file <PATH>
+          Write the per-tick TSV to a file instead of stdout
+
+      --director
+          Read JSON commands from stdin and answer them on stdout
+
   -q, --quiet
           Suppress the startup summary; the dummy warning and faults still print
 

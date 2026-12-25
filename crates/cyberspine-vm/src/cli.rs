@@ -5,7 +5,7 @@ use cyberspine_arbiter::{ArbiterSpec, SpecError as ArbiterSpecError};
 use cyberspine_backend::{BackendSpec, SpecError as BackendSpecError};
 use cyberspine_runtime::Params;
 
-use crate::options::{OnInterrupt, Options, RunMode, Stop};
+use crate::options::{OnInterrupt, Options, RunMode, Stop, TraceOutput};
 
 /// `cyinevm`: run one or more `.csp` images against a body.
 #[derive(Debug, Clone, Parser)]
@@ -79,8 +79,16 @@ pub struct Args {
     pub unpaced: bool,
 
     /// Print one line per tick to stdout.
-    #[arg(long)]
+    #[arg(long, conflicts_with = "trace_file")]
     pub trace: bool,
+
+    /// Write the per-tick TSV to a file instead of stdout.
+    #[arg(long, value_name = "PATH", conflicts_with = "trace")]
+    pub trace_file: Option<PathBuf>,
+
+    /// Read JSON commands from stdin and answer them on stdout.
+    #[arg(long)]
+    pub director: bool,
 
     /// Suppress the startup summary; the dummy warning and faults still print.
     #[arg(short, long)]
@@ -149,9 +157,23 @@ impl Args {
             RunMode::RealTime(stop)
         };
 
+        let trace = if self.trace && self.trace_file.is_some() {
+            return Err(Self::command().error(
+                ErrorKind::ArgumentConflict,
+                "--trace and --trace-file are mutually exclusive",
+            ));
+        } else if let Some(path) = &self.trace_file {
+            TraceOutput::File(path.clone())
+        } else if self.trace {
+            TraceOutput::Stdout
+        } else {
+            TraceOutput::Off
+        };
+
         Ok(Options {
             mode,
-            trace: self.trace,
+            trace,
+            director: self.director,
             quiet: self.quiet,
             on_interrupt: self.on_interrupt,
             interrupt: self.interrupt.clone(),

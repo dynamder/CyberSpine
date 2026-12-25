@@ -9,7 +9,7 @@ use cyberspine_runtime::{
 use crate::arbiter::open_arbiter;
 use crate::drive::drive;
 use crate::error::Error;
-use crate::options::Options;
+use crate::options::{Options, TraceOutput};
 use crate::trace::Trace;
 
 /// Drive the VM, then describe what happened.
@@ -23,11 +23,7 @@ pub(crate) fn run_session<B: Backend, P: RigPolicy>(
     let result = run_loop(&mut runtime, options, sink, on_event, arbiter);
 
     let outcome = match &result {
-        Ok(ending) => match ending {
-            Ending::Budget => Outcome::Budget,
-            Ending::Halted => Outcome::Halted,
-            Ending::Stopped => Outcome::Stopped,
-        },
+        Ok(ending) => ending.outcome(),
         Err(error) => error.outcome(),
     };
 
@@ -89,6 +85,16 @@ pub(crate) enum Ending {
     Stopped,
 }
 
+impl Ending {
+    pub(crate) fn outcome(self) -> Outcome {
+        match self {
+            Self::Budget => Outcome::Budget,
+            Self::Halted => Outcome::Halted,
+            Self::Stopped => Outcome::Stopped,
+        }
+    }
+}
+
 pub(crate) fn run_loop<B: Backend, P: RigPolicy>(
     runtime: &mut Runtime<B, P>,
     options: &Options,
@@ -126,9 +132,12 @@ pub(crate) fn run_loop<B: Backend, P: RigPolicy>(
         );
     }
 
-    let mut trace = options
-        .trace
-        .then(|| Trace::new(runtime.records().loads().names()));
+    let names = runtime.records().loads().names();
+    let mut trace = match &options.trace {
+        TraceOutput::Off => None,
+        TraceOutput::Stdout => Some(Trace::stdout(names)),
+        TraceOutput::File(path) => Some(Trace::file(path, names)?),
+    };
     if let Some(trace) = trace.as_mut() {
         trace.header()?;
         runtime.set_trace_capacity(64);
@@ -148,5 +157,5 @@ pub(crate) fn run_loop<B: Backend, P: RigPolicy>(
         sink.push(into_diagnostic(notice));
     }
 
-    drive(runtime, options, &mut trace, on_event)
+    drive(runtime, options, &mut trace, on_event, sink)
 }

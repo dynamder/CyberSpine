@@ -28,10 +28,28 @@ pub enum OnInterrupt {
     Continue,
 }
 
+/// Where the per-tick TSV goes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TraceOutput {
+    Off,
+    Stdout,
+    File(PathBuf),
+}
+
+impl TraceOutput {
+    pub fn file(&self) -> Option<&std::path::Path> {
+        match self {
+            Self::File(path) => Some(path),
+            Self::Off | Self::Stdout => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Options {
     pub mode: RunMode,
-    pub trace: bool,
+    pub trace: TraceOutput,
+    pub director: bool,
     pub quiet: bool,
     pub on_interrupt: OnInterrupt,
     /// An external arbiter; `None` selects the built-in single-round one.
@@ -48,6 +66,23 @@ pub struct Options {
     pub replay_run: Option<PathBuf>,
     /// Host-supplied input values (`--var`).
     pub params: Params,
+}
+
+/// Whether a run settles its own rulings or replays recorded ones.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RulingSource {
+    Live,
+    Replayed,
+}
+
+impl Options {
+    pub fn ruling_source(&self) -> RulingSource {
+        if self.replay.is_some() || self.replay_run.is_some() {
+            RulingSource::Replayed
+        } else {
+            RulingSource::Live
+        }
+    }
 }
 
 /// A build capability an external backend or arbiter needs.

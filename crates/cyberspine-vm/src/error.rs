@@ -37,6 +37,10 @@ pub enum Error {
     },
     #[error("the trace could not be written: {0}")]
     Trace(#[from] io::Error),
+    #[error("the director could not start: {0}")]
+    DirectorStart(io::Error),
+    #[error("the director could not write a response: {0}")]
+    DirectorWrite(io::Error),
     #[error("the interrupt handler could not be installed: {0}")]
     Signal(#[from] ctrlc::Error),
     #[error("the arbiter could not be installed: {0}")]
@@ -95,6 +99,8 @@ impl From<RuntimeError> for Error {
 const RT_NO_IMAGE: Code = Code::new("rt.no-image");
 const RT_MISSING_FEATURE: Code = Code::new("rt.missing-feature");
 const RT_TRACE: Code = Code::new("rt.trace-write");
+const RT_DIRECTOR_START: Code = Code::new("rt.director-start");
+const RT_DIRECTOR_WRITE: Code = Code::new("rt.director-write");
 const RT_SIGNAL: Code = Code::new("rt.signal");
 const RT_ACTIONS: Code = Code::new("rt.actions");
 const RT_DECISIONS: Code = Code::new("rt.decisions");
@@ -157,6 +163,14 @@ impl Error {
             Self::Trace(error) => vec![
                 Diagnostic::error(RT_TRACE, error.to_string())
                     .note("the trace could not be written"),
+            ],
+            Self::DirectorStart(error) => vec![
+                Diagnostic::error(RT_DIRECTOR_START, error.to_string())
+                    .note("the director could not start"),
+            ],
+            Self::DirectorWrite(error) => vec![
+                Diagnostic::error(RT_DIRECTOR_WRITE, error.to_string())
+                    .note("the response could not be written"),
             ],
             Self::Signal(error) => vec![Diagnostic::error(
                 RT_SIGNAL,

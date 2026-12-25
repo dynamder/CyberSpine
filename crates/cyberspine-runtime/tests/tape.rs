@@ -33,6 +33,7 @@ fn write(path: &std::path::Path, sensors: &[Sensors]) {
         tick: 1,
         operations: vec![Operation::load("next.csp")],
         completion: Completion::Unfinished,
+        director: false,
     });
     tape.finish().expect("the tape writes");
 }

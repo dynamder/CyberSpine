@@ -1,18 +1,23 @@
 //! The top-level runtime: body, scheduler, arbitration and records.
 
 use core::marker::PhantomData;
+use std::collections::VecDeque;
 
 use cyberspine_arbiter::{Arbiter, ArbiterError, Notice, NoticeSource, Sensors, TicketId};
+use cyberspine_core::binfmt::ReasonView;
 use cyberspine_core::binfmt::input::{InputError, ResolvedInputs};
 use cyberspine_core::binfmt::load::VerifiedImage;
 use cyberspine_core::exec::{Coroutine, InstanceId, SensorsView};
 use cyberspine_core::rig::{BoundFingerprint, Fingerprint, MuscleType, Rig};
 
-use crate::actions::ActionResolver;
+use crate::actions::{ActionError, ActionResolver};
 pub use crate::arbitration::Fallback;
-use crate::arbitration::{Arbitration, Effect};
+use crate::arbitration::{
+    Arbitration, DirectorRecord, DirectorResolution, DirectorSlot, Effect, LoadSource, Poll,
+    QueuedEffect, is_director_ticket, mark_director_effect,
+};
 use crate::backend::{Backend, BackendError, Shape, Snapshot};
-use crate::decisions::{Log, LogError};
+use crate::decisions::{Log, LogError, REPLAY_FAILED};
 use crate::params::{Consumed, Params};
 use crate::records::{Identity, Records};
 use crate::report::Report;
@@ -29,11 +34,16 @@ pub struct Runtime<B: Backend, P: RigPolicy = Strict> {
     tape: Option<Tape>,
     resolver: Option<Box<dyn ActionResolver>>,
     notices: Option<Box<dyn NoticeSource>>,
+    director_commands: VecDeque<DirectorCommand>,
+    director_outcomes: Vec<DirectorOutcome>,
+    runtime_notices: Vec<Notice>,
     params: Params,
     consumed: Consumed,
     accumulator: f64,
     max_ticks_per_frame: u32,
     overruns: u64,
+    retain_sensors: bool,
+    latest_sensors: Sensors,
     _policy: PhantomData<P>,
 }
 
@@ -86,6 +96,73 @@ impl SnapshotBuffers {
             muscles_f: self.muscles_f.clone(),
             muscles_i: self.muscles_i.clone(),
         }
+    }
+}
+
+/// A ruling the director asks for, applied at the next tick's arbitration point.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DirectorCommand {
+    Switch {
+        action: Box<str>,
+        instance: Option<InstanceId>,
+    },
+    Param {
+        params: Params,
+        instance: Option<InstanceId>,
+    },
+}
+
+/// What became of one director command.
+#[derive(Debug)]
+pub enum DirectorOutcome {
+    Applied {
+        tick: u64,
+        ticket: TicketId,
+        action: Box<str>,
+        instance: InstanceId,
+    },
+    Failed {
+        tick: u64,
+        error: DirectorError,
+    },
+}
+
+/// Why a director command could not become or complete a ruling.
+#[derive(Debug, thiserror::Error)]
+pub enum DirectorError {
+    #[error("the run ended before this command could be applied")]
+    Unapplied,
+    #[error(
+        "no action directory was given; pass `--actions <DIR>` so the director can load actions; the load failed and instance {stopped} was stopped"
+    )]
+    NoActions { stopped: InstanceId },
+    #[error("`{action}` cannot load: {source}; the load failed and instance {stopped} was stopped")]
+    UnknownAction {
+        action: Box<str>,
+        #[source]
+        source: ActionError,
+        stopped: InstanceId,
+    },
+    #[error(
+        "`{action}` does not fit: {source}; the load failed and instance {stopped} was stopped"
+    )]
+    Load {
+        action: Box<str>,
+        #[source]
+        source: LoadError,
+        stopped: InstanceId,
+    },
+    #[error("{0}")]
+    Instance(Box<str>),
+}
+
+cyberspine_diag::codes! {
+    DirectorError: Error {
+        Self::Unapplied => "rt.director-unapplied",
+        Self::NoActions { .. } => "rt.director-no-actions",
+        Self::UnknownAction { .. } => "rt.director-unknown-action",
+        Self::Load { .. } => "rt.director-load-failed",
+        Self::Instance(_) => "rt.director-instance",
     }
 }
 
@@ -173,11 +250,16 @@ impl<B: Backend, P: RigPolicy> Runtime<B, P> {
                 tape: config.tape,
                 resolver: config.resolver,
                 notices: None,
+                director_commands: VecDeque::new(),
+                director_outcomes: Vec::new(),
+                runtime_notices: Vec::new(),
                 params: config.params,
                 consumed,
                 accumulator: 0.0,
                 max_ticks_per_frame: 8,
                 overruns: 0,
+                retain_sensors: false,
+                latest_sensors: Sensors::default(),
                 _policy: PhantomData,
             },
             id,
@@ -237,14 +319,29 @@ impl<B: Backend, P: RigPolicy> Runtime<B, P> {
     }
 
     pub fn take_notices(&mut self) -> Vec<Notice> {
-        self.notices
+        let mut notices = self
+            .notices
             .as_mut()
             .map(|source| source.take_notices())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        notices.append(&mut self.runtime_notices);
+        notices
     }
 
     pub fn take_failure(&mut self) -> Option<ArbiterError> {
         self.arbitration.take_failure()
+    }
+
+    /// Queue a director ruling; it lands at the next tick's arbitration point,
+    /// before the arbiter's own batch.
+    pub fn direct(&mut self, command: DirectorCommand) {
+        self.director_commands.push_back(command);
+    }
+
+    /// The outcomes of the director commands applied since the last call, in
+    /// command order.
+    pub fn take_director_outcomes(&mut self) -> Vec<DirectorOutcome> {
+        core::mem::take(&mut self.director_outcomes)
     }
 
     /// One tick: sample, resume, merge, commit, step, end, poll, apply, record.
@@ -252,7 +349,8 @@ impl<B: Backend, P: RigPolicy> Runtime<B, P> {
         self.body.sample(&mut self.snapshot.snapshot())?;
 
         let parked = self.scheduler.resume(&self.snapshot.view());
-        let sensors = (self.tape.is_some() || !parked.is_empty()).then(|| self.snapshot.sensors());
+        let sensors = (self.tape.is_some() || !parked.is_empty() || self.retain_sensors)
+            .then(|| self.snapshot.sensors());
 
         let dt = self.scheduler.dt();
         let commands = self.scheduler.merge();
@@ -267,20 +365,49 @@ impl<B: Backend, P: RigPolicy> Runtime<B, P> {
             .as_ref()
             .map(|resolver| resolver.actions())
             .unwrap_or_default();
-        let poll =
-            self.arbitration
-                .poll(parked, &self.scheduler, &available, now, sensors.as_ref());
+        let command = self.director_commands.pop_front();
+        let poll = self.arbitration.poll(
+            parked,
+            &self.scheduler,
+            &available,
+            now,
+            sensors.as_ref(),
+            command,
+        );
 
-        let mut reports = poll.reports;
-        self.apply(poll.effects, &mut reports);
-
+        let Poll {
+            effects,
+            mut reports,
+            decisions,
+            mut director,
+            mut director_records,
+            replay_failures,
+            ..
+        } = poll;
+        for message in replay_failures {
+            self.runtime_notices.push(replay_notice(&message));
+        }
+        self.apply(effects, &mut reports, &mut director, &mut director_records);
+        for slot in director {
+            self.director_outcomes.push(slot.into_outcome());
+        }
+        let mut written: Vec<_> = director_records
+            .into_iter()
+            .filter_map(DirectorRecord::into_decision)
+            .collect();
+        written.extend(decisions);
         if let (Some(tape), Some(sensors)) = (self.tape.as_mut(), sensors.as_ref()) {
             tape.tick(sensors);
-            for record in &poll.decisions {
+            for record in &written {
                 tape.ruling(record);
             }
         }
-        self.records.write_decisions(poll.decisions)?;
+        self.records.write_decisions(written)?;
+        if self.retain_sensors
+            && let Some(sensors) = sensors
+        {
+            self.latest_sensors = sensors;
+        }
 
         Ok(reports)
     }
@@ -306,25 +433,92 @@ impl<B: Backend, P: RigPolicy> Runtime<B, P> {
         Ok(reports)
     }
 
-    fn apply(&mut self, effects: Vec<Effect>, reports: &mut Vec<Report>) {
-        for effect in effects {
-            match effect {
+    fn apply(
+        &mut self,
+        effects: Vec<QueuedEffect>,
+        reports: &mut Vec<Report>,
+        director: &mut [DirectorSlot],
+        records: &mut [DirectorRecord],
+    ) {
+        for queued in effects {
+            let step = queued.step;
+            match queued.effect {
                 Effect::Load {
                     ticket,
                     action,
                     params,
-                } => self.load_action(ticket, &action, params, reports),
+                    source,
+                } => {
+                    let loaded = match source {
+                        LoadSource::Resolve | LoadSource::Switch { .. } => {
+                            self.load_action(&action, params)
+                        }
+                        LoadSource::Param { target } => self.load_from(target, &action, params),
+                    };
+                    match loaded {
+                        Ok(instance) => {
+                            mark_director_effect(records, step);
+                            if is_director_ticket(ticket) {
+                                resolve_director(
+                                    director,
+                                    ticket,
+                                    DirectorResolution::Loaded(instance),
+                                );
+                            }
+                        }
+                        Err(failure) => {
+                            if is_director_ticket(ticket) {
+                                if has_pending_director(director, ticket) {
+                                    let error = match director_target(source) {
+                                        Some(target) => failure.into_director(target),
+                                        None => DirectorError::Instance(
+                                            failure.to_string().into_boxed_str(),
+                                        ),
+                                    };
+                                    resolve_director(
+                                        director,
+                                        ticket,
+                                        DirectorResolution::Failed(error),
+                                    );
+                                } else {
+                                    let message = failure.to_string();
+                                    self.replay_failure(&message, ticket, reports);
+                                }
+                            } else {
+                                reports.push(Report::Action {
+                                    ticket,
+                                    message: failure.to_string().into_boxed_str(),
+                                });
+                            }
+                        }
+                    }
+                }
                 Effect::Stop { ticket, instance } => {
-                    if !self.stop(instance) {
-                        reports.push(Report::Action {
-                            ticket,
-                            message: format!("instance {instance} was already gone")
-                                .into_boxed_str(),
-                        });
+                    if self.stop(instance) {
+                        mark_director_effect(records, step);
+                    } else {
+                        let message = format!("instance {instance} was already gone");
+                        if is_director_ticket(ticket) {
+                            let error = DirectorError::Instance(message.clone().into_boxed_str());
+                            if !resolve_director(
+                                director,
+                                ticket,
+                                DirectorResolution::Failed(error),
+                            ) {
+                                self.replay_failure(&message, ticket, reports);
+                            }
+                        } else {
+                            reports.push(Report::Action {
+                                ticket,
+                                message: message.into_boxed_str(),
+                            });
+                        }
                     }
                 }
                 Effect::Silence { ticket, instance } => {
-                    if !self.scheduler.silence(instance, true) {
+                    if self.scheduler.silence(instance, true) {
+                        mark_director_effect(records, step);
+                    } else {
                         reports.push(Report::Action {
                             ticket,
                             message: format!("unknown instance {instance}").into_boxed_str(),
@@ -332,7 +526,9 @@ impl<B: Backend, P: RigPolicy> Runtime<B, P> {
                     }
                 }
                 Effect::Restore { ticket, instance } => {
-                    if !self.scheduler.silence(instance, false) {
+                    if self.scheduler.silence(instance, false) {
+                        mark_director_effect(records, step);
+                    } else {
                         reports.push(Report::Action {
                             ticket,
                             message: format!("unknown instance {instance}").into_boxed_str(),
@@ -356,42 +552,51 @@ impl<B: Backend, P: RigPolicy> Runtime<B, P> {
         }
     }
 
-    fn load_action(
+    fn load_action(&mut self, action: &str, params: Params) -> Result<InstanceId, LoadFailure> {
+        let image = {
+            let Some(resolver) = self.resolver.as_deref() else {
+                return Err(LoadFailure::NoActions {
+                    action: action.into(),
+                });
+            };
+            resolver
+                .resolve(action)
+                .map_err(|source| LoadFailure::Resolve {
+                    action: action.into(),
+                    source,
+                })?
+        };
+        self.load(image, action.into(), params)
+            .map_err(|source| LoadFailure::Load {
+                action: action.into(),
+                source,
+            })
+    }
+
+    fn load_from(
         &mut self,
-        ticket: TicketId,
+        target: InstanceId,
         action: &str,
         params: Params,
-        reports: &mut Vec<Report>,
-    ) {
-        let resolved = match self.resolver.as_deref() {
-            Some(resolver) => resolver.resolve(action),
-            None => {
-                reports.push(Report::Action {
-                    ticket,
-                    message: format!(
-                        "cannot load `{action}` because no action directory was given"
-                    )
-                    .into_boxed_str(),
-                });
-                return;
-            }
-        };
-        let image = match resolved {
-            Ok(image) => image,
-            Err(error) => {
-                reports.push(Report::Action {
-                    ticket,
-                    message: format!("`{action}` cannot load: {error}").into_boxed_str(),
-                });
-                return;
-            }
-        };
-        if let Err(error) = self.load(image, action.into(), params) {
-            reports.push(Report::Action {
-                ticket,
-                message: format!("`{action}` does not fit: {error}").into_boxed_str(),
-            });
-        }
+    ) -> Result<InstanceId, LoadFailure> {
+        let image = self
+            .scheduler
+            .coroutine(target)
+            .map(|coroutine| coroutine.image().clone())
+            .ok_or(LoadFailure::TargetGone { instance: target })?;
+        self.load(image, action.into(), params)
+            .map_err(|source| LoadFailure::Load {
+                action: action.into(),
+                source,
+            })
+    }
+
+    fn replay_failure(&mut self, message: &str, ticket: TicketId, reports: &mut Vec<Report>) {
+        reports.push(Report::Action {
+            ticket,
+            message: message.into(),
+        });
+        self.runtime_notices.push(replay_notice(message));
     }
 
     pub fn now(&self) -> u64 {
@@ -418,6 +623,35 @@ impl<B: Backend, P: RigPolicy> Runtime<B, P> {
 
     pub fn overruns(&self) -> u64 {
         self.overruns
+    }
+
+    /// Keep the body's latest sample for [`Runtime::latest_sensors`].
+    ///
+    /// Off by default so a run that never asks for it clones no sample.
+    pub fn set_sensor_retention(&mut self, retain: bool) {
+        if retain && !self.retain_sensors {
+            self.retain_sensors = true;
+            self.latest_sensors = self.snapshot.sensors();
+        } else if !retain {
+            self.retain_sensors = false;
+        }
+    }
+
+    /// The last sample the body reported; zeros once retention is enabled
+    /// before the first tick.
+    pub fn latest_sensors(&self) -> &Sensors {
+        &self.latest_sensors
+    }
+
+    /// The string variables of one loaded instance, in its `vars_s` order.
+    pub fn string_vars(&self, id: InstanceId) -> Option<Vec<&str>> {
+        let coroutine = self.scheduler.coroutine(id)?;
+        let count = coroutine.image().vars_s().len();
+        Some(
+            (0..count)
+                .filter_map(|index| coroutine.vs(index as u32))
+                .collect(),
+        )
     }
 
     pub fn instances(&self) -> usize {
@@ -491,6 +725,87 @@ impl<B: Backend, P: RigPolicy> Runtime<B, P> {
         }
         self.records.finish()?;
         Ok(())
+    }
+}
+
+fn replay_notice(message: &str) -> Notice {
+    Notice::new(
+        REPLAY_FAILED,
+        format!("a recorded director ruling could not be applied: {message}"),
+    )
+    .with_help(
+        "the replay diverged from the recording: the same action against the same body should reproduce it",
+    )
+}
+
+fn has_pending_director(slots: &[DirectorSlot], ticket: TicketId) -> bool {
+    slots
+        .iter()
+        .any(|slot| matches!(slot, DirectorSlot::Pending { ticket: t, .. } if *t == ticket))
+}
+
+fn resolve_director(
+    slots: &mut [DirectorSlot],
+    ticket: TicketId,
+    resolution: DirectorResolution,
+) -> bool {
+    match slots
+        .iter_mut()
+        .find(|slot| matches!(slot, DirectorSlot::Pending { ticket: t, .. } if *t == ticket))
+    {
+        Some(slot) => {
+            slot.resolve(ticket, resolution);
+            true
+        }
+        None => false,
+    }
+}
+
+fn director_target(source: LoadSource) -> Option<InstanceId> {
+    match source {
+        LoadSource::Resolve => None,
+        LoadSource::Switch { target } | LoadSource::Param { target } => Some(target),
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+enum LoadFailure {
+    #[error("cannot load `{action}` because no action directory was given")]
+    NoActions { action: Box<str> },
+    #[error("`{action}` cannot load: {source}")]
+    Resolve {
+        action: Box<str>,
+        #[source]
+        source: ActionError,
+    },
+    #[error("`{action}` does not fit: {source}")]
+    Load {
+        action: Box<str>,
+        #[source]
+        source: LoadError,
+    },
+    #[error("instance {instance} is no longer running")]
+    TargetGone { instance: InstanceId },
+}
+
+impl LoadFailure {
+    fn into_director(self, stopped: InstanceId) -> DirectorError {
+        match self {
+            Self::NoActions { .. } => DirectorError::NoActions { stopped },
+            Self::Resolve { action, source } => DirectorError::UnknownAction {
+                action,
+                source,
+                stopped,
+            },
+            Self::Load { action, source } => DirectorError::Load {
+                action,
+                source,
+                stopped,
+            },
+            Self::TargetGone { instance } => {
+                DirectorError::Instance(format!("instance {instance} is no longer running").into())
+            }
+        }
     }
 }
 

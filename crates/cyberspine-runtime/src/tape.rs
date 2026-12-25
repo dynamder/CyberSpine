@@ -96,6 +96,7 @@ impl Tape {
             tick: record.tick,
             operations: record.operations.clone(),
             completion: record.completion,
+            director: record.director,
         });
     }
 

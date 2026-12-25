@@ -5,9 +5,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use cyberspine_diag::{Anchor, Diagnostic, Site};
+use cyberspine_diag::{Anchor, Diagnostic, Diagnostics, Site};
 use cyberspine_runtime::{Backend, Report, RigPolicy, Runtime};
 
+use crate::director::{Director, Hold};
 use crate::error::Error;
 use crate::options::{Options, RunMode, Stop};
 use crate::session::Ending;
@@ -18,6 +19,7 @@ pub(crate) fn drive<B: Backend, P: RigPolicy>(
     options: &Options,
     trace: &mut Option<Trace>,
     on_event: &mut dyn FnMut(&Report),
+    sink: &mut Diagnostics,
 ) -> Result<Ending, Error> {
     let stop = Arc::new(AtomicBool::new(false));
     ctrlc::set_handler({
@@ -25,16 +27,60 @@ pub(crate) fn drive<B: Backend, P: RigPolicy>(
         move || stop.store(true, Ordering::SeqCst)
     })?;
 
+    let mut director = if options.director {
+        runtime.set_sensor_retention(true);
+        Some(Director::spawn(options.ruling_source()).map_err(Error::DirectorStart)?)
+    } else {
+        None
+    };
+
+    let result = run_mode(
+        runtime,
+        options,
+        trace,
+        on_event,
+        &stop,
+        &mut director,
+        sink,
+    );
+    let outcome = match &result {
+        Ok(ending) => ending.outcome(),
+        Err(error) => error.outcome(),
+    };
+    let answered = match director.as_mut() {
+        Some(director) => director.finish(runtime, &stop, outcome),
+        None => Ok(()),
+    }
+    .map_err(Error::DirectorWrite);
+    match result {
+        Err(error) => Err(error),
+        Ok(ending) => answered.map(|()| ending),
+    }
+}
+
+fn run_mode<B: Backend, P: RigPolicy>(
+    runtime: &mut Runtime<B, P>,
+    options: &Options,
+    trace: &mut Option<Trace>,
+    on_event: &mut dyn FnMut(&Report),
+    stop: &AtomicBool,
+    director: &mut Option<Director>,
+    sink: &mut Diagnostics,
+) -> Result<Ending, Error> {
     match options.mode {
         RunMode::UnpacedTicks(ticks) => {
             for _ in 0..ticks {
-                if interrupted(&stop) {
+                if interrupted(stop) {
+                    return Ok(Ending::Stopped);
+                }
+                if service(director, runtime, stop, sink)? == Hold::Stopped {
                     return Ok(Ending::Stopped);
                 }
                 let reports = runtime.tick()?;
                 if !observe(runtime, trace.as_mut(), reports, on_event)? {
                     return Ok(Ending::Stopped);
                 }
+                answer(director, runtime)?;
             }
             Ok(Ending::Budget)
         }
@@ -42,8 +88,13 @@ pub(crate) fn drive<B: Backend, P: RigPolicy>(
             let frame = Duration::from_secs_f32(runtime.dt());
             let mut deadline = Instant::now();
             for _ in 0..ticks {
-                if interrupted(&stop) {
+                if interrupted(stop) {
                     return Ok(Ending::Stopped);
+                }
+                match service(director, runtime, stop, sink)? {
+                    Hold::Stopped => return Ok(Ending::Stopped),
+                    Hold::Resumed => deadline = Instant::now(),
+                    Hold::Running => {}
                 }
                 deadline += frame;
                 sleep_until(deadline);
@@ -51,6 +102,7 @@ pub(crate) fn drive<B: Backend, P: RigPolicy>(
                 if !observe(runtime, trace.as_mut(), reports, on_event)? {
                     return Ok(Ending::Stopped);
                 }
+                answer(director, runtime)?;
             }
             Ok(Ending::Budget)
         }
@@ -58,8 +110,13 @@ pub(crate) fn drive<B: Backend, P: RigPolicy>(
             let frame = Duration::from_secs_f32(runtime.dt());
             let mut last = Instant::now();
             loop {
-                if interrupted(&stop) {
+                if interrupted(stop) {
                     return Ok(Ending::Stopped);
+                }
+                match service(director, runtime, stop, sink)? {
+                    Hold::Stopped => return Ok(Ending::Stopped),
+                    Hold::Resumed => last = Instant::now(),
+                    Hold::Running => {}
                 }
                 thread::sleep(frame);
                 let elapsed = last.elapsed().as_secs_f64();
@@ -68,11 +125,41 @@ pub(crate) fn drive<B: Backend, P: RigPolicy>(
                 if !observe(runtime, trace.as_mut(), reports, on_event)? {
                     return Ok(Ending::Stopped);
                 }
+                answer(director, runtime)?;
                 if mode == Stop::UntilHalt && runtime.is_idle() {
                     return Ok(Ending::Halted);
                 }
             }
         }
+    }
+}
+
+fn service<B: Backend, P: RigPolicy>(
+    director: &mut Option<Director>,
+    runtime: &mut Runtime<B, P>,
+    stop: &AtomicBool,
+    sink: &mut Diagnostics,
+) -> Result<Hold, Error> {
+    match director {
+        Some(director) => {
+            director.drain(runtime).map_err(Error::DirectorWrite)?;
+            director
+                .hold(runtime, stop, sink)
+                .map_err(Error::DirectorWrite)
+        }
+        None => Ok(Hold::Running),
+    }
+}
+
+fn answer<B: Backend, P: RigPolicy>(
+    director: &mut Option<Director>,
+    runtime: &mut Runtime<B, P>,
+) -> Result<(), Error> {
+    match director {
+        Some(director) => director
+            .answer_outcomes(runtime)
+            .map_err(Error::DirectorWrite),
+        None => Ok(()),
     }
 }
 
